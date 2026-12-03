@@ -37,6 +37,8 @@ class Contact:
     last_seen: float = 0.0  # Unix timestamp of last activity
     created_at: float = field(default_factory=time.time)
     blocked: bool = False
+    kem_key: str = ""          # ML-KEM-768 public key (base64)
+    pq_verify_key: str = ""    # ML-DSA-65 public key (base64)
 
     @property
     def short_id(self) -> str:

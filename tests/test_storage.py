@@ -263,6 +263,18 @@ class TestDatabaseSecurity:
         if HAS_SQLCIPHER:
             assert db2.open("wrong_password") is False
         else:
-            # Without SQLCipher, plain sqlite3 ignores the passphrase
-            assert db2.open("wrong_password") is True
+            # Without SQLCipher, the application fails closed rather than
+            # silently creating an unencrypted database.
+            assert db2.open("wrong_password") is False
         db2.close()
+
+    def test_reset_removes_plaintext_migration_backup(self, tmp_path):
+        db_path = tmp_path / "phantom.db"
+        backup_path = tmp_path / "phantom.db.bak"
+        db_path.write_bytes(b"encrypted-placeholder")
+        backup_path.write_bytes(b"SQLite format 3\x00legacy")
+
+        DatabaseManager(db_path=db_path).reset()
+
+        assert not db_path.exists()
+        assert not backup_path.exists()

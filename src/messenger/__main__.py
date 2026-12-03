@@ -14,7 +14,7 @@ import argparse
 import logging
 from pathlib import Path
 
-from messenger.config import DATA_DIR
+from messenger.config import APP_VERSION, DATA_DIR
 from messenger.crypto.keys import KeyManager
 from messenger.storage.database import DatabaseManager
 from messenger.transport.peripheral import (
@@ -67,7 +67,7 @@ def main() -> None:
         ],
     )
     logger = logging.getLogger("messenger")
-    logger.info("Starting Phantom Messenger v1.0.0")
+    logger.info("Starting Phantom Messenger v%s", APP_VERSION)
     logger.info("Data directory: %s", data_dir)
 
     # Initialize components

@@ -58,7 +58,9 @@ CREATE TABLE IF NOT EXISTS contacts (
     verify_key  TEXT NOT NULL DEFAULT '',
     last_seen   REAL NOT NULL DEFAULT 0,
     created_at  REAL NOT NULL DEFAULT 0,
-    blocked     INTEGER NOT NULL DEFAULT 0
+    blocked     INTEGER NOT NULL DEFAULT 0,
+    kem_key     TEXT NOT NULL DEFAULT '',
+    pq_verify_key TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS messages (
@@ -214,12 +216,17 @@ class DatabaseManager:
             self._db.execute(
                 "ALTER TABLE contacts ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0"
             )
+        if "kem_key" not in columns:
+            self._db.execute("ALTER TABLE contacts ADD COLUMN kem_key TEXT NOT NULL DEFAULT ''")
+        if "pq_verify_key" not in columns:
+            self._db.execute("ALTER TABLE contacts ADD COLUMN pq_verify_key TEXT NOT NULL DEFAULT ''")
 
     def reset(self) -> None:
         """Close and remove the saved profile database."""
         self.close()
         for path in (
             self._db_path,
+            self._db_path.with_suffix(".db.bak"),
             self._db_path.with_name(self._db_path.name + "-wal"),
             self._db_path.with_name(self._db_path.name + "-shm"),
             self._db_path.with_name(self._db_path.name + "-journal"),
@@ -240,14 +247,16 @@ class DatabaseManager:
         """Insert or update a contact."""
         self._db.execute(
             """
-            INSERT INTO contacts (id, name, public_key, verify_key, last_seen, created_at, blocked)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO contacts (id, name, public_key, verify_key, last_seen, created_at, blocked, kem_key, pq_verify_key)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 name=excluded.name,
                 public_key=excluded.public_key,
                 verify_key=excluded.verify_key,
                 last_seen=excluded.last_seen,
-                blocked=excluded.blocked
+                blocked=excluded.blocked,
+                kem_key=excluded.kem_key,
+                pq_verify_key=excluded.pq_verify_key
             """,
             (
                 contact.id,
@@ -257,6 +266,8 @@ class DatabaseManager:
                 contact.last_seen,
                 contact.created_at,
                 1 if contact.blocked else 0,
+                contact.kem_key,
+                contact.pq_verify_key,
             ),
         )
         self._db.commit()
@@ -264,7 +275,7 @@ class DatabaseManager:
     def get_contact(self, contact_id: str) -> Contact | None:
         """Fetch a single contact by ID."""
         row = self._db.execute(
-            "SELECT id, name, public_key, verify_key, last_seen, created_at, blocked "
+            "SELECT id, name, public_key, verify_key, last_seen, created_at, blocked, kem_key, pq_verify_key "
             "FROM contacts WHERE id=?",
             (contact_id,),
         ).fetchone()
@@ -273,7 +284,7 @@ class DatabaseManager:
     def get_contact_by_public_key(self, public_key: str) -> Contact | None:
         """Find a contact by their X25519 public key."""
         row = self._db.execute(
-            "SELECT id, name, public_key, verify_key, last_seen, created_at, blocked "
+            "SELECT id, name, public_key, verify_key, last_seen, created_at, blocked, kem_key, pq_verify_key "
             "FROM contacts WHERE public_key=?",
             (public_key,),
         ).fetchone()
@@ -282,7 +293,7 @@ class DatabaseManager:
     def get_all_contacts(self) -> list[Contact]:
         """Return all contacts ordered by last activity."""
         rows = self._db.execute(
-            "SELECT id, name, public_key, verify_key, last_seen, created_at, blocked "
+            "SELECT id, name, public_key, verify_key, last_seen, created_at, blocked, kem_key, pq_verify_key "
             "FROM contacts ORDER BY last_seen DESC"
         ).fetchall()
         return [self._row_to_contact(r) for r in rows]
@@ -419,7 +430,7 @@ class DatabaseManager:
     def export_profile_data(self) -> dict:
         return {
             "contacts": [list(row) for row in self._db.execute(
-                "SELECT id, name, public_key, verify_key, last_seen, created_at, blocked FROM contacts"
+                "SELECT id, name, public_key, verify_key, last_seen, created_at, blocked, kem_key, pq_verify_key FROM contacts"
             )],
             "messages": [list(row) for row in self._db.execute(
                 "SELECT id, contact_id, content, timestamp, direction, status, is_read FROM messages"
@@ -448,9 +459,13 @@ class DatabaseManager:
             self._db.execute("DELETE FROM relay_seen")
             self._db.execute("DELETE FROM settings")
             self._db.executemany(
-                "INSERT INTO contacts(id, name, public_key, verify_key, last_seen, created_at, blocked) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                [tuple(row) + (0,) if len(row) == 6 else row for row in data["contacts"]],
+                "INSERT INTO contacts(id, name, public_key, verify_key, last_seen, created_at, blocked, kem_key, pq_verify_key) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    tuple(row) + (0, "", "") if len(row) == 6 else
+                    tuple(row) + ("", "") if len(row) == 7 else row
+                    for row in data["contacts"]
+                ],
             )
             self._db.executemany(
                 "INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, ?)", data["messages"]
@@ -495,6 +510,7 @@ class DatabaseManager:
         rows = self._db.execute(
             """
             SELECT c.id, c.name, c.public_key, c.verify_key, c.last_seen, c.created_at, c.blocked,
+                   c.kem_key, c.pq_verify_key,
                    m.id, m.contact_id, m.content, m.timestamp, m.direction, m.status, m.is_read,
                    COALESCE(u.unread_count, 0)
             FROM contacts c
@@ -519,13 +535,13 @@ class DatabaseManager:
         ).fetchall()
         conversations = []
         for row in rows:
-            contact = self._row_to_contact(row[:7])
-            latest = self._row_to_message(row[7:14]) if row[7] else None
+            contact = self._row_to_contact(row[:9])
+            latest = self._row_to_message(row[9:16]) if row[9] else None
             conversations.append(
                 Conversation(
                     contact=contact,
                     messages=[latest] if latest else [],
-                    unread_total=row[14],
+                    unread_total=row[16],
                 )
             )
         return conversations
@@ -605,6 +621,8 @@ class DatabaseManager:
             last_seen=row[4],
             created_at=row[5],
             blocked=bool(row[6]),
+            kem_key=row[7],
+            pq_verify_key=row[8],
         )
 
     @staticmethod

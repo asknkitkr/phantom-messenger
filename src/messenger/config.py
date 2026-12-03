@@ -8,7 +8,7 @@ from pathlib import Path
 # Application Identity
 # ---------------------------------------------------------------------------
 APP_NAME = "PhantomMessenger"
-APP_VERSION = "0.0.1"
+APP_VERSION = "2.0.0"
 
 # ---------------------------------------------------------------------------
 # Data Directories (platform-specific)
@@ -42,7 +42,6 @@ BLE_MAX_PACKET_SIZE = 120  # Cap protocol frames; effective size is also MTU-lim
 # ---------------------------------------------------------------------------
 # Crypto
 # ---------------------------------------------------------------------------
-PBKDF2_ITERATIONS = 600_000  # OWASP recommended minimum for PBKDF2-SHA256
 NONCE_SIZE = 24  # XSalsa20 nonce size in bytes
 KEY_SIZE = 32  # X25519 / XSalsa20 key size in bytes
 

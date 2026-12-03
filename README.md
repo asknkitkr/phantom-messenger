@@ -2,6 +2,8 @@
 
 Private messages over Bluetooth LE. No internet connection required.
 
+Current release: **2.0.0**
+
 Phantom Messenger lets nearby devices exchange encrypted text messages over Bluetooth Low Energy (BLE). It works without an internet or cellular connection.
 
 > [!NOTE]
@@ -11,7 +13,7 @@ Phantom Messenger lets nearby devices exchange encrypted text messages over Blue
 
 - **Works offline:** devices communicate directly over Bluetooth LE.
 - **Store-and-forward mesh:** trusted peers can carry encrypted messages between devices across sequential connections.
-- **Private messages:** messages are encrypted and signed using libsodium.
+- **Hybrid private messages:** each message combines X25519 with ML-KEM-768 and carries Ed25519 plus ML-DSA-65 authentication.
 - **Encrypted storage:** SQLCipher protects locally stored messages and contacts.
 - **Runs on Windows, macOS, and Linux:** Bluetooth support depends on the operating system and adapter.
 - **Text only:** messages cannot include images or attachments; emoji and some special characters are not supported.
@@ -32,8 +34,9 @@ Phantom Messenger lets nearby devices exchange encrypted text messages over Blue
 ├──────────────────────┬──────────────────────────┤
 │   Crypto Layer       │    Storage Layer         │
 │  (PyNaCl/libsodium)  │    (SQLCipher)           │
-│  X25519 + XSalsa20   │    AES-256-CBC           │
-│  + Ed25519           │                          │
+│  X25519 + ML-KEM     │    AES-256-CBC           │
+│  XSalsa20 + Ed25519  │                          │
+│  + ML-DSA             │                          │
 ├──────────────────────┴──────────────────────────┤
 │            BLE Transport Layer                  │
 │           (Bleak + Bless)                       │
@@ -49,9 +52,9 @@ Phantom Messenger lets nearby devices exchange encrypted text messages over Blue
 
 1. **Device A** starts advertising as a BLE Peripheral (GATT server)
 2. **Device B** scans for nearby Phantom devices as a BLE Central
-3. The devices exchange their X25519 and Ed25519 public keys over BLE.
-4. Each device derives the same shared secret locally using X25519; the secret is never sent.
-5. Messages are encrypted, signed, split into BLE packets, and sent over GATT.
+3. The devices exchange signed X25519, ML-KEM-768, Ed25519, and ML-DSA-65 public-key bundles over BLE.
+4. Each message combines a fresh ephemeral X25519 secret with a fresh ML-KEM encapsulated secret; neither secret is sent.
+5. Messages are encrypted, dual-signed, split into BLE packets, and sent over GATT.
 6. Contacts and messages are stored in the encrypted SQLCipher database.
 
 Mesh relaying is store-and-forward: a relay device keeps an opaque encrypted packet and forwards it on a later trusted connection. It supports up to eight hops and retains up to 500 queued packets for seven days. Devices connect to one peer at a time; this is not simultaneous Bluetooth mesh routing.
@@ -81,9 +84,9 @@ Message types:
 
 | Layer | Algorithm | Purpose |
 |-------|-----------|---------|
-| Key Exchange | X25519 (Curve25519 DH) | Compute shared secret between peers |
+| Key Exchange | Ephemeral X25519 + ML-KEM-768 | Hybrid shared secret per message |
 | Message Encryption | XSalsa20-Poly1305 | Authenticated encryption of messages |
-| Message Signing | Ed25519 | Verify sender identity, prevent tampering |
+| Message Signing | Ed25519 + ML-DSA-65 | Verify sender identity, prevent tampering |
 | Key Storage | Argon2id + XSalsa20-Poly1305 | Encrypt private keys with user passphrase |
 | Database | AES-256-CBC (SQLCipher) | Encrypt all stored messages at rest |
 
@@ -264,7 +267,7 @@ All configuration is in [`src/messenger/config.py`](src/messenger/config.py):
 | `BLE_MAX_PACKET_SIZE` | 120 | Maximum protocol frame size before negotiated MTU limits |
 | `BLE_SCAN_TIMEOUT` | 10s | How long to scan for devices |
 | `MAX_MESSAGE_LENGTH` | 10,000 | Max characters per message |
-| `PBKDF2_ITERATIONS` | 600,000 | Key derivation iterations (OWASP recommended) |
+| Argon2id | Moderate profile | Passphrase key derivation via PyNaCl/libsodium |
 | `SQLCIPHER_KDF_ITER` | 256,000 | Database encryption iterations |
 
 ## Platform Notes

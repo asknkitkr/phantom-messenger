@@ -52,6 +52,8 @@ class SimulatedPeer:
             name=peer.name,
             public_key=peer.key_manager.public_key_hex,
             verify_key=peer.key_manager.identity_hex,
+            kem_key=peer.key_manager.kem_public_key,
+            pq_verify_key=peer.key_manager.pq_verify_key,
         )
         self.database.save_contact(contact)
         self.contacts[contact.verify_key] = contact
@@ -74,11 +76,13 @@ class SimulatedPeer:
         )
         self.database.save_message(message)
 
-        encryptor = MessageEncryptor(
-            self.key_manager.compute_shared_secret(contact.public_key),
-            self.key_manager.signing_key,
+        message_key, kem_ciphertext, ephemeral_public_key = self.key_manager.encapsulate_message_key(
+            contact.public_key, contact.kem_key
         )
-        encrypted = encryptor.encrypt(text)
+        encryptor = MessageEncryptor(
+            message_key, self.key_manager.signing_key, self.key_manager.mldsa_private_key
+        )
+        encrypted = encryptor.encrypt(text, kem_ciphertext, bytes.fromhex(ephemeral_public_key))
         delivery_id = hashlib.sha256(encrypted).digest()
         self.pending[delivery_id] = message
         for chunk in chunk_message(MessageType.TEXT_MESSAGE, encrypted):
@@ -98,12 +102,17 @@ class SimulatedPeer:
     async def _receive_message(self, payload: bytes) -> None:
         for verify_key_hex, contact in self.contacts.items():
             try:
+                ephemeral_public_key, kem_ciphertext = MessageEncryptor.extract_key_material(payload)
+                message_key = self.key_manager.decapsulate_message_key(
+                    contact.public_key, contact.kem_key, kem_ciphertext, ephemeral_public_key.hex()
+                )
                 decryptor = MessageEncryptor(
-                    self.key_manager.compute_shared_secret(contact.public_key),
-                    self.key_manager.signing_key,
+                    message_key, self.key_manager.signing_key, self.key_manager.mldsa_private_key
                 )
                 plaintext, timestamp = decryptor.decrypt(
-                    payload, VerifyKey(verify_key_hex.encode(), encoder=HexEncoder)
+                    payload,
+                    VerifyKey(verify_key_hex.encode(), encoder=HexEncoder),
+                    MessageEncryptor.pq_verify_key(contact.pq_verify_key),
                 )
             except Exception:
                 continue
@@ -118,23 +127,23 @@ class SimulatedPeer:
                 )
             )
             delivery_id = hashlib.sha256(payload).digest()
-            acknowledgement = delivery_id + self.key_manager.signing_key.sign(delivery_id).signature
+            acknowledgement = self.key_manager.sign_receipt(delivery_id)
             for chunk in chunk_message(MessageType.ACK, acknowledgement):
                 await self.transport.send(chunk.to_bytes())
             return
         raise ValueError("Simulation received a message from an unknown peer.")
 
     def _receive_ack(self, payload: bytes) -> None:
-        if len(payload) != 96:
+        if len(payload) < 36:
             raise ValueError("Simulation received an invalid acknowledgement.")
-        delivery_id, signature = payload[:32], payload[32:]
+        delivery_id = payload[4:36]
         message = self.pending.pop(delivery_id, None)
         if message is None:
             return
         contact = self.database.get_contact(message.contact_id)
         if contact is None:
             raise ValueError("Simulation acknowledgement has no matching contact.")
-        VerifyKey(contact.verify_key.encode(), encoder=HexEncoder).verify(delivery_id, signature)
+        KeyManager.verify_receipt(payload, contact.verify_key, contact.pq_verify_key)
         message.status = MessageStatus.DELIVERED
         self.database.update_message_status(message.id, message.status)
         self.delivered.set()

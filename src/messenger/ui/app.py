@@ -1524,7 +1524,7 @@ class ManualAddScreen(Screen):
                 id="scan-status",
             ),
             Input(placeholder="Contact name", id="manual-name"),
-            Input(placeholder='{"public_key":"...","verify_key":"..."}', id="manual-bundle"),
+            Input(placeholder='Paste a signed key bundle from My Keys', id="manual-bundle"),
             Horizontal(
                 Button("Add", variant="primary", id="manual-add-btn"),
                 Button("Cancel", variant="error", id="manual-cancel-btn"),
@@ -1549,13 +1549,10 @@ class ManualAddScreen(Screen):
             return
 
         public_key = bundle["public_key"].lower()
-        verify_key = bundle["verify_key"].lower()
         if not name:
             name = public_key[:8]
 
-        self.app.post_message(
-            self.ManualContactAdd(name=name, public_key=public_key, verify_key=verify_key)
-        )
+        self.app.post_message(self.ManualContactAdd(name=name, bundle=bundle))
         self.dismiss()
 
     @on(Button.Pressed, "#manual-cancel-btn")
@@ -1563,11 +1560,10 @@ class ManualAddScreen(Screen):
         self.dismiss()
 
     class ManualContactAdd(TMessage):
-        def __init__(self, name: str, public_key: str, verify_key: str) -> None:
+        def __init__(self, name: str, bundle: dict) -> None:
             super().__init__()
             self.name = name
-            self.public_key = public_key
-            self.verify_key = verify_key
+            self.bundle = bundle
 
 
 # ======================================================================
@@ -1601,7 +1597,6 @@ class PhantomApp(App):
         self.transport = transport
         self._assembler = ChunkAssembler()
         self._connection_status_text = "Disconnected. Pending messages will send when reconnected."
-        self._encryptors: dict[str, MessageEncryptor] = {}
         self._pending_deliveries: dict[bytes, ChatMessage] = {}
         self._sending_message_ids: set[str] = set()
         self._connected_contact_id: str | None = None
@@ -1646,7 +1641,6 @@ class PhantomApp(App):
             await self.transport.stop()
         self._pending_deliveries.clear()
         self._sending_message_ids.clear()
-        self._encryptors.clear()
         self.db_manager.reset()
         self.key_manager.reset()
         self.exit(message="Profile removed. Restart Phantom Messenger to create a new profile.")
@@ -1688,7 +1682,6 @@ class PhantomApp(App):
                 self.db_manager.rekey(message.new_password)
                 self.key_manager.restore_private_bundle(key_bundle, message.new_password)
                 self._load_language()
-                self._encryptors.clear()
                 self._pending_deliveries.clear()
                 self._sending_message_ids.clear()
                 if self.transport and self.transport.is_connected():
@@ -1716,6 +1709,14 @@ class PhantomApp(App):
         # Load keys
         if not self.key_manager.load(passphrase):
             self.notify("Wrong passphrase. Try again.", severity="error")
+            return
+
+        try:
+            if self.key_manager.upgrade_security_material(passphrase):
+                self.notify("Your profile was upgraded with post-quantum keys.", severity="information")
+        except Exception as exc:
+            logger.error("Could not upgrade protected key material: %s", exc)
+            self.notify("Could not upgrade protected key material. Your profile was not opened.", severity="error")
             return
 
         # Open database
@@ -2016,8 +2017,16 @@ class PhantomApp(App):
         self._sending_message_ids.add(chat_msg.id)
         delivery_id: bytes | None = None
         try:
-            encryptor = self._get_encryptor(contact)
-            encrypted = encryptor.encrypt(chat_msg.content)
+            if not contact.kem_key or not contact.pq_verify_key:
+                raise ValueError("This contact must upgrade Phantom Messenger before secure messaging can continue")
+            message_key, kem_ciphertext, ephemeral_public_key = self.key_manager.encapsulate_message_key(
+                contact.public_key, contact.kem_key
+            )
+            encrypted = MessageEncryptor(
+                message_key,
+                self.key_manager.signing_key,
+                self.key_manager.mldsa_private_key,
+            ).encrypt(chat_msg.content, kem_ciphertext, bytes.fromhex(ephemeral_public_key))
             if self.transport and self.transport.is_connected():
                 delivery_id = hashlib.sha256(chat_msg.id.encode("utf-8")).digest()
                 relay = RelayEnvelope.create(
@@ -2058,9 +2067,11 @@ class PhantomApp(App):
 
     @on(ManualAddScreen.ManualContactAdd)
     def handle_manual_add(self, message: ManualAddScreen.ManualContactAdd) -> None:
-        existing = self.db_manager.get_contact_by_public_key(message.public_key)
+        public_key = message.bundle["public_key"].lower()
+        verify_key = message.bundle["verify_key"].lower()
+        existing = self.db_manager.get_contact_by_public_key(public_key)
         if existing:
-            if existing.verify_key != message.verify_key:
+            if existing.verify_key != verify_key:
                 self.notify(
                     "That encryption key is already saved with a different identity key.",
                     severity="error",
@@ -2071,8 +2082,10 @@ class PhantomApp(App):
 
         contact = Contact(
             name=message.name,
-            public_key=message.public_key,
-            verify_key=message.verify_key,
+            public_key=public_key,
+            verify_key=verify_key,
+            kem_key=message.bundle["kem_key"],
+            pq_verify_key=message.bundle["pq_verify_key"],
             last_seen=time.time(),
         )
         self.db_manager.save_contact(contact)
@@ -2151,18 +2164,15 @@ class PhantomApp(App):
             await self._handle_relay_packet(payload)
 
     def _handle_ack_payload(self, payload: bytes) -> None:
-        if len(payload) != 96:
+        if len(payload) < 36:
             return
-        delivery_id, signature = payload[:32], payload[32:]
+        delivery_id = payload[4:36]
         message = self._pending_deliveries.get(delivery_id)
         contact = self.db_manager.get_contact(message.contact_id) if message else None
         if contact is None or contact.blocked:
             return
         try:
-            from nacl.encoding import HexEncoder
-            from nacl.signing import VerifyKey
-
-            VerifyKey(contact.verify_key.encode(), encoder=HexEncoder).verify(delivery_id, signature)
+            KeyManager.verify_receipt(payload, contact.verify_key, contact.pq_verify_key)
         except Exception:
             logger.warning("Ignoring an invalid delivery acknowledgement.")
             return
@@ -2234,25 +2244,38 @@ class PhantomApp(App):
                     return
                 await self._accept_peer_bundle(bundle, existing)
             else:
-                fingerprint = self._peer_fingerprint(self.key_manager.identity_hex, verify_key)
+                fingerprint = KeyManager.bundle_fingerprint(self.key_manager.get_public_bundle(), bundle)
                 self.push_screen(VerifyPeerScreen(bundle, fingerprint))
 
         except Exception as exc:
             logger.error("Key exchange failed: %s", exc, exc_info=True)
 
-    async def _accept_peer_bundle(self, bundle: dict[str, str], contact: Contact | None = None) -> None:
+    async def _accept_peer_bundle(self, bundle: dict, contact: Contact | None = None) -> None:
         public_key = bundle["public_key"].lower()
         verify_key = bundle["verify_key"].lower()
         contact = contact or self.db_manager.get_contact_by_public_key(public_key)
         if contact is None:
-            contact = Contact(name=public_key[:8], public_key=public_key, verify_key=verify_key)
+            contact = Contact(
+                name=public_key[:8],
+                public_key=public_key,
+                verify_key=verify_key,
+                kem_key=bundle["kem_key"],
+                pq_verify_key=bundle["pq_verify_key"],
+            )
         elif contact.verify_key != verify_key:
             self.notify("The contact identity key changed. Contact was not updated.", severity="error")
+            return
+        elif (contact.kem_key and contact.kem_key != bundle["kem_key"]) or (
+            contact.pq_verify_key and contact.pq_verify_key != bundle["pq_verify_key"]
+        ):
+            self.notify("The contact security keys changed. Remove and verify the contact again.", severity="error")
             return
         if contact.blocked:
             logger.info("Ignoring connection from blocked contact %s", contact.short_id)
             return
         contact.last_seen = time.time()
+        contact.kem_key = bundle["kem_key"]
+        contact.pq_verify_key = bundle["pq_verify_key"]
         self.db_manager.save_contact(contact)
         self._connected_contact_id = contact.id
         self.call_later(self._refresh_ui)
@@ -2265,12 +2288,6 @@ class PhantomApp(App):
                 await self.transport.send(chunk.to_bytes())
         await self._forward_queued_relays(contact)
         await self._flush_pending_messages(contact)
-
-    @staticmethod
-    def _peer_fingerprint(first_key: str, second_key: str) -> str:
-        keys = sorted((bytes.fromhex(first_key), bytes.fromhex(second_key)))
-        digest = hashlib.sha256(b"PhantomMessenger-Contact-Check-v1" + b"".join(keys)).hexdigest()[:16]
-        return " ".join(digest[i : i + 4].upper() for i in range(0, len(digest), 4))
 
     async def _flush_pending_messages(self, contact: Contact) -> None:
         if not self.transport or not self.transport.is_connected():
@@ -2313,6 +2330,11 @@ class PhantomApp(App):
         from nacl.signing import VerifyKey
         from nacl.encoding import HexEncoder
 
+        try:
+            ephemeral_public_key, kem_ciphertext = MessageEncryptor.extract_key_material(payload)
+        except ValueError:
+            logger.warning("Ignoring a message without a valid hybrid envelope.")
+            return False
         contacts = self.db_manager.get_all_contacts()
         matched_contact = None
 
@@ -2322,9 +2344,25 @@ class PhantomApp(App):
             if expected_source and contact.verify_key != expected_source:
                 continue
             try:
-                encryptor = self._get_encryptor(contact)
+                if not contact.kem_key or not contact.pq_verify_key:
+                    continue
+                message_key = self.key_manager.decapsulate_message_key(
+                    contact.public_key,
+                    contact.kem_key,
+                    kem_ciphertext,
+                    ephemeral_public_key.hex(),
+                )
+                encryptor = MessageEncryptor(
+                    message_key,
+                    self.key_manager.signing_key,
+                    self.key_manager.mldsa_private_key,
+                )
                 verify_key = VerifyKey(contact.verify_key.encode(), encoder=HexEncoder)
-                plaintext, timestamp = encryptor.decrypt(payload, verify_key)
+                plaintext, timestamp = encryptor.decrypt(
+                    payload,
+                    verify_key,
+                    MessageEncryptor.pq_verify_key(contact.pq_verify_key),
+                )
 
                 msg = ChatMessage(
                     contact_id=contact.id,
@@ -2348,8 +2386,7 @@ class PhantomApp(App):
         if matched_contact:
             if self.transport and self.transport.is_connected():
                 delivery_id = relay_delivery_id or hashlib.sha256(payload).digest()
-                signature = self.key_manager.signing_key.sign(delivery_id).signature
-                ack_payload = delivery_id + signature
+                ack_payload = self.key_manager.sign_receipt(delivery_id)
                 if expected_source:
                     await self._send_relay_ack(expected_source, delivery_id)
                     ack_chunks = []
@@ -2368,9 +2405,8 @@ class PhantomApp(App):
     async def _send_relay_ack(self, destination: str, delivery_id: bytes) -> None:
         if not self.transport or not self.transport.is_connected():
             return
-        signature = self.key_manager.signing_key.sign(delivery_id).signature
         ack = RelayEnvelope.create(
-            "ack", self.key_manager.identity_hex, destination, delivery_id + signature
+            "ack", self.key_manager.identity_hex, destination, self.key_manager.sign_receipt(delivery_id)
         )
         encoded = ack.encode()
         self.db_manager.queue_relay(ack.packet_id, encoded, self._connected_peer_public_key())
@@ -2442,16 +2478,6 @@ class PhantomApp(App):
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
-
-    def _get_encryptor(self, contact: Contact) -> MessageEncryptor:
-        """Get or create a MessageEncryptor for a contact."""
-        if contact.id not in self._encryptors:
-            shared_secret = self.key_manager.compute_shared_secret(contact.public_key)
-            self._encryptors[contact.id] = MessageEncryptor(
-                shared_secret=shared_secret,
-                signing_key=self.key_manager.signing_key,
-            )
-        return self._encryptors[contact.id]
 
     def _connected_peer_public_key(self) -> str:
         peer = self.db_manager.get_contact(self._connected_contact_id) if self._connected_contact_id else None
