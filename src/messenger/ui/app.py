@@ -20,6 +20,7 @@ import os
 import time
 from pathlib import Path
 from typing import Optional
+import pyperclip
 
 from textual import on, work
 from textual.app import App, ComposeResult
@@ -27,9 +28,8 @@ from textual.binding import Binding
 from textual.containers import Container, Horizontal, Vertical, ScrollableContainer, VerticalScroll
 from textual.css.query import NoMatches
 from textual.message import Message as TMessage
-from textual.reactive import reactive, var
+from textual.reactive import var
 from textual.screen import Screen
-from textual.widget import Widget
 from textual.widgets import (
     Button,
     Footer,
@@ -1492,17 +1492,32 @@ class KeyBundleScreen(Screen):
             id="scan-container",
         )
 
+    
+
+    # @on(Button.Pressed, "#copy-key-bundle-btn")
+    # def handle_copy(self) -> None:
+    #     try:
+    #         self.app.copy_to_clipboard(self.bundle)
+    #     except Exception:
+    #         self.app.notify(
+    #             "Clipboard access isn't available. Select and copy the bundle instead.",
+    #             severity="warning",
+    #         )
+    #     else:
+    #         self.app.notify("Key bundle copied.", severity="information")
     @on(Button.Pressed, "#copy-key-bundle-btn")
     def handle_copy(self) -> None:
         try:
-            self.app.copy_to_clipboard(self.bundle)
+            pyperclip.copy(self.bundle)
+            self.app.notify(
+                "Key bundle copied.",
+                severity="information",
+            )
         except Exception:
             self.app.notify(
-                "Clipboard access isn't available. Select and copy the bundle instead.",
+                "Clipboard access isn't available. Please select and copy manually.",
                 severity="warning",
-            )
-        else:
-            self.app.notify("Key bundle copied.", severity="information")
+            )    
 
     @on(Button.Pressed, "#close-key-bundle-btn")
     def handle_close(self) -> None:

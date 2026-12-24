@@ -43,11 +43,6 @@ class MessageEncryptor:
         self._pq_signing_key = pq_signing_key
 
     @staticmethod
-    def extract_kem_ciphertext(data: bytes) -> bytes:
-        """Read the authenticated ML-KEM ciphertext before decrypting a message."""
-        return MessageEncryptor.extract_key_material(data)[1]
-
-    @staticmethod
     def extract_key_material(data: bytes) -> tuple[bytes, bytes]:
         """Read the authenticated ephemeral X25519 and ML-KEM fields."""
         minimum = (

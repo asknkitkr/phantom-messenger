@@ -104,10 +104,14 @@ chmod +x run.sh
 ```
 
 This will automatically:
-1. Detect your OS (macOS, Linux, Windows/WSL)
+1. Detect your OS (macOS or Linux)
 2. Install system dependencies (Python 3.11+, libsodium, SQLCipher)
 3. Create a virtual environment and install the project
 4. Launch the app
+
+On native Windows, use the PowerShell steps below. `run.sh` is intended for
+macOS/Linux; WSL can use it for simulator or test runs, but the BLE application
+should run natively on Windows for reliable Bluetooth access.
 
 ```bash
 ./run.sh --install   # Set up only (don't launch)
@@ -128,9 +132,32 @@ This will automatically:
 
 ```bash
 python3 -m venv .venv
-source .venv/bin/activate   # On Windows: .venv\Scripts\activate
+source .venv/bin/activate
 pip install -e ".[dev]"
 ```
+
+### Windows PowerShell
+
+Install Git and Python 3.11 or newer, then run:
+
+```powershell
+git clone https://github.com/YOUR_USERNAME/phantom-messenger.git
+Set-Location phantom-messenger
+
+py -3 -m venv .venv
+Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+.\.venv\Scripts\Activate.ps1
+
+python -m pip install --upgrade pip
+python -m pip install -e ".[dev]"
+python -m pytest tests/ -v
+python -m messenger --mode none
+```
+
+Use `--mode peripheral` to advertise over Bluetooth or `--mode central` to
+scan and connect. Windows 11 with a supported Bluetooth adapter is recommended.
+If `sqlcipher3` cannot build, install the Microsoft C++ Build Tools and retry;
+Phantom Messenger refuses to fall back to unencrypted SQLite.
 
 ### Running
 
@@ -293,7 +320,8 @@ All configuration is in [`src/messenger/config.py`](src/messenger/config.py):
 # Run all tests
 python -m pytest tests/ -v
 
-# Run with coverage
+# Optional coverage (install pytest-cov first)
+python -m pip install pytest-cov
 python -m pytest tests/ -v --cov=messenger
 ```
 

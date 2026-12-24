@@ -210,9 +210,3 @@ class ChunkAssembler:
             return (chunk.msg_type, full_payload)
 
         return None
-
-    def reset(self) -> None:
-        """Clear all buffers."""
-        self._buffers.clear()
-        self._totals.clear()
-        self._sizes.clear()

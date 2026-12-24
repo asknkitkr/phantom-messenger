@@ -153,11 +153,4 @@ class TestChunkAssembler:
         assert result_text[0] == MessageType.TEXT_MESSAGE
         assert result_text[1] == b"text_part1text_part2"
 
-    def test_reset_clears_buffers(self):
-        assembler = ChunkAssembler()
-        assembler.feed(Chunk(MessageType.TEXT_MESSAGE, 0, 2, b"partial"))
-        assembler.reset()
 
-        # After reset, feeding the second chunk alone shouldn't complete
-        result = assembler.feed(Chunk(MessageType.TEXT_MESSAGE, 1, 2, b"part2"))
-        assert result is None

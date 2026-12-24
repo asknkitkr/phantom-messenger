@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from abc import ABC, abstractmethod
-from typing import Callable, Awaitable, Optional
+from typing import Callable, Awaitable
 
 from messenger.config import (
     BLE_DEVICE_NAME,
@@ -93,7 +93,6 @@ class BLEPeripheral(BaseTransport):
         try:
             from bless import (  # type: ignore[import-untyped]
                 BlessServer,
-                BlessGATTCharacteristic,
                 GATTCharacteristicProperties,
                 GATTAttributePermissions,
             )
@@ -226,7 +225,7 @@ class BLEPeripheral(BaseTransport):
             else:
                 logger.error("BLE peripheral received data but no active event loop.")
         else:
-            logger.debug(f"_on_write: UUID mismatch or no callback")
+            logger.debug("_on_write: UUID mismatch or no callback")
 
 
 class BLECentral(BaseTransport):

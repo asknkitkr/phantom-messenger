@@ -36,7 +36,6 @@ BLE_TX_CHAR_UUID = "7e5c4a3b-2d1e-0f9a-8b7c-6d5e4f3a2b1d"  # Notify (server → 
 BLE_RX_CHAR_UUID = "7e5c4a3b-2d1e-0f9a-8b7c-6d5e4f3a2b1e"  # Write  (client → server)
 
 BLE_DEVICE_NAME = "Phantom"
-BLE_SCAN_TIMEOUT = 10.0  # seconds
 BLE_MAX_PACKET_SIZE = 120  # Cap protocol frames; effective size is also MTU-limited
 
 # ---------------------------------------------------------------------------

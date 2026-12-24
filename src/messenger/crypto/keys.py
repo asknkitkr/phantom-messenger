@@ -97,10 +97,6 @@ class KeyManager:
     def pq_verify_key(self) -> str:
         return self._encode_base64(self.mldsa_private_key.public_key().public_bytes_raw())
 
-    @property
-    def needs_security_upgrade(self) -> bool:
-        return self._needs_security_upgrade
-
     def generate(self) -> None:
         self._signing_key = SigningKey.generate()
         self._private_key = PrivateKey.generate()
@@ -113,10 +109,7 @@ class KeyManager:
 
     def reset(self) -> None:
         self._clear_loaded_keys()
-        if self._keys_dir.exists():
-            shutil.rmtree(self._keys_dir)
-        self._keys_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        self._restrict_permissions(self._keys_dir, 0o700)
+        self.reset_files()
 
     def save(self, passphrase: str) -> None:
         if self.has_keys():
@@ -225,18 +218,6 @@ class KeyManager:
         payloads = sorted((cls._bundle_payload(first), cls._bundle_payload(second)))
         digest = hashlib.sha256(b"PhantomMessenger-ContactCheck-v3" + b"".join(payloads)).hexdigest()
         return " ".join(digest[index : index + 4].upper() for index in range(0, 32, 4))
-
-    def compute_shared_secret(self, peer_public_key_hex: str) -> bytes:
-        raw_shared = Box(
-            self.private_key,
-            PublicKey(peer_public_key_hex.encode("ascii"), encoder=HexEncoder),
-        ).shared_key()
-        return HKDF(
-            algorithm=hashes.SHA256(),
-            length=KEY_SIZE,
-            salt=None,
-            info=b"PhantomMessenger-X25519Compatibility-v3",
-        ).derive(raw_shared)
 
     def encapsulate_message_key(
         self, peer_public_key_hex: str, peer_kem_key: str

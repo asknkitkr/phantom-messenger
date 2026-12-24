@@ -6,7 +6,6 @@ import pytest
 from messenger.crypto.keys import KeyManager
 from messenger.crypto.encryption import MessageEncryptor
 
-from nacl.pwhash import argon2id
 from nacl.secret import SecretBox
 from nacl.signing import VerifyKey
 from nacl.encoding import HexEncoder
@@ -60,16 +59,14 @@ class TestKeyManager:
 
         loaded = KeyManager(keys_dir=keys_dir)
         assert loaded.load("legacy-passphrase") is True
-        assert loaded.needs_security_upgrade is True
         old_identity = loaded.identity_hex
 
         assert loaded.upgrade_security_material("legacy-passphrase") is True
-        assert loaded.needs_security_upgrade is False
+        assert loaded.upgrade_security_material("legacy-passphrase") is False
 
         reloaded = KeyManager(keys_dir=keys_dir)
         assert reloaded.load("legacy-passphrase") is True
         assert reloaded.identity_hex == old_identity
-        assert reloaded.needs_security_upgrade is False
         assert (keys_dir / "identity.key").read_bytes().startswith(b"PMK2")
 
     def test_bundle_fingerprint_is_symmetric_and_binds_all_keys(self, tmp_path):
@@ -107,17 +104,6 @@ class TestKeyManager:
         km.generate()
         km.save("pass")
         assert km.has_keys() is True
-
-    def test_shared_secret_agreement(self, tmp_path):
-        """Two parties compute the same shared secret."""
-        alice = KeyManager(keys_dir=tmp_path / "alice")
-        bob = KeyManager(keys_dir=tmp_path / "bob")
-        alice.generate()
-        bob.generate()
-
-        secret_a = alice.compute_shared_secret(bob.public_key_hex)
-        secret_b = bob.compute_shared_secret(alice.public_key_hex)
-        assert secret_a == secret_b
 
     def test_public_bundle_format(self, tmp_path):
         km = KeyManager(keys_dir=tmp_path / "keys")
