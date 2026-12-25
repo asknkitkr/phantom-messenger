@@ -128,19 +128,23 @@ class KeyManager:
             return False
         try:
             encrypted = key_path.read_bytes()
-            modern_format = encrypted.startswith(b"PMK2")
-            if modern_format:
-                salt_start = len(b"PMK2")
-                salt = encrypted[salt_start : salt_start + argon2id.SALTBYTES]
-                ciphertext = encrypted[salt_start + argon2id.SALTBYTES :]
+            # PMK3 = Argon2id INTERACTIVE (fast unlock); PMK2/legacy = MODERATE.
+            header = encrypted[:4]
+            if header in (b"PMK2", b"PMK3"):
+                interactive = header == b"PMK3"
+                salt = encrypted[4 : 4 + argon2id.SALTBYTES]
+                ciphertext = encrypted[4 + argon2id.SALTBYTES :]
                 if len(salt) != argon2id.SALTBYTES:
                     return False
             else:
+                interactive = False
                 salt = self._legacy_salt()
                 ciphertext = encrypted
-            bundle = json.loads(SecretBox(self._derive_key(passphrase, salt)).decrypt(ciphertext))
+            bundle = json.loads(
+                SecretBox(self._derive_key(passphrase, salt, interactive)).decrypt(ciphertext)
+            )
             self._load_private_bundle(bundle)
-            self._needs_security_upgrade = not modern_format or not self._bundle_has_pq_keys(bundle)
+            self._needs_security_upgrade = not interactive or not self._bundle_has_pq_keys(bundle)
             return True
         except Exception:
             self._clear_loaded_keys()
@@ -317,9 +321,9 @@ class KeyManager:
         if self._signing_key is None or self._private_key is None:
             raise RuntimeError("No identity to save.")
         salt = random(argon2id.SALTBYTES)
-        encrypted = b"PMK2" + salt + SecretBox(self._derive_key(passphrase, salt)).encrypt(
-            json.dumps(self.export_private_bundle(), separators=(",", ":")).encode("utf-8")
-        )
+        encrypted = b"PMK3" + salt + SecretBox(
+            self._derive_key(passphrase, salt, interactive=True)
+        ).encrypt(json.dumps(self.export_private_bundle(), separators=(",", ":")).encode("utf-8"))
         key_path = self._keys_dir / "identity.key"
         temporary_path = key_path.with_suffix(".tmp")
         temporary_path.write_bytes(encrypted)
@@ -376,14 +380,20 @@ class KeyManager:
         return decoded
 
     @staticmethod
-    def _derive_key(passphrase: str, salt: bytes | None = None) -> bytes:
+    def _derive_key(
+        passphrase: str, salt: bytes | None = None, interactive: bool = False
+    ) -> bytes:
         salt = salt or KeyManager._legacy_salt()
+        # INTERACTIVE (64MB, ops=2) for PMK3 identity files: ~0.4s unlock vs
+        # MODERATE (256MB, ops=3) ~2.3s. Still above OWASP minimums.
+        opslimit = argon2id.OPSLIMIT_INTERACTIVE if interactive else argon2id.OPSLIMIT_MODERATE
+        memlimit = argon2id.MEMLIMIT_INTERACTIVE if interactive else argon2id.MEMLIMIT_MODERATE
         return argon2id.kdf(
             KEY_SIZE,
             passphrase.encode("utf-8"),
             salt,
-            opslimit=argon2id.OPSLIMIT_MODERATE,
-            memlimit=argon2id.MEMLIMIT_MODERATE,
+            opslimit=opslimit,
+            memlimit=memlimit,
         )
 
     @staticmethod

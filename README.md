@@ -21,7 +21,6 @@ Phantom Messenger lets nearby devices exchange encrypted text messages over Blue
 - **Terminal app:** the interface is built with [Textual](https://textual.textualize.io/).
 - **User controls:** block contacts, set local message expiry, make encrypted backups, and wipe this device's profile when necessary.
 - **Mesh visibility:** see queued relay packets and whether a contact is directly connected or has relay work waiting.
-- **Language choice:** the main chat screen is available in English, Hindi, and Spanish.
 
 ## Architecture
 
@@ -240,7 +239,7 @@ to keep the simulation profiles for inspection.
 
 The **Tools** menu contains contact rename/removal, blocking, message retry, conversation export,
 encrypted profile backup/restore, message expiry, connection controls, a relay dashboard, emergency
-broadcast, language selection, and keyboard help. Search contacts and message text from the sidebar.
+broadcast, and keyboard help. Search contacts and message text from the sidebar.
 Select **Load older messages** to page through history. Backups include the identity and local
 conversations; keep the separate backup password safe.
 
@@ -291,7 +290,7 @@ All configuration is in [`src/messenger/config.py`](src/messenger/config.py):
 
 | Constant | Value | Description |
 |----------|-------|-------------|
-| `BLE_MAX_PACKET_SIZE` | 182 | Maximum protocol frame size; fits a 185-byte negotiated MTU |
+| `BLE_MAX_PACKET_SIZE` | 512 | Absolute protocol frame cap; transports clamp to the negotiated MTU (185 fallback) |
 | `BLE_SCAN_TIMEOUT` | 10s | How long to scan for devices |
 | `MAX_MESSAGE_LENGTH` | 10,000 | Max characters per message |
 | Argon2id | Moderate profile | Passphrase key derivation via PyNaCl/libsodium |

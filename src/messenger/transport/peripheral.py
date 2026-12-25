@@ -23,10 +23,23 @@ from messenger.config import (
     BLE_SERVICE_UUID,
     BLE_TX_CHAR_UUID,
     BLE_RX_CHAR_UUID,
+    HEADER_SIZE,
     MAX_CHUNK_PAYLOAD,
 )
 
 logger = logging.getLogger(__name__)
+
+# Payload that fits a 185-byte MTU — used when the negotiated MTU is unknown
+# (bless exposes none on most backends; Bleak reports 23 on Linux).
+_MIN_ASSUMED_MTU = 185
+_FALLBACK_CHUNK_PAYLOAD = _MIN_ASSUMED_MTU - 3 - HEADER_SIZE
+
+
+def _payload_for_mtu(mtu: int | None) -> int:
+    """Chunk payload for a negotiated MTU, floored at the assumed minimum."""
+    if not mtu or mtu <= 23:
+        return _FALLBACK_CHUNK_PAYLOAD
+    return max(_FALLBACK_CHUNK_PAYLOAD, min(MAX_CHUNK_PAYLOAD, mtu - 3 - HEADER_SIZE))
 
 # Type alias for the data-receive callback
 OnDataReceived = Callable[[bytes], Awaitable[None]]
@@ -69,9 +82,8 @@ class BaseTransport(ABC):
     @property
     def max_chunk_payload(self) -> int:
         """Maximum protocol payload that fits in one BLE write/notification."""
-        # shortcut: bless/Bleak don't reliably report the negotiated MTU
-        # (Bleak always returns 23 on Linux), so use the protocol cap and
-        # assume the usual >=185-byte negotiated MTU. Upgrade: use backend MTU.
+        # Absolute cap; BLE transports below clamp to the negotiated MTU
+        # when the backend reports it, else the 185-byte-MTU fallback above.
         return MAX_CHUNK_PAYLOAD
 
 
@@ -180,6 +192,20 @@ class BLEPeripheral(BaseTransport):
 
     def is_advertising(self) -> bool:
         return self._advertising
+
+    @property
+    def max_chunk_payload(self) -> int:
+        return _payload_for_mtu(self._negotiated_mtu())
+
+    def _negotiated_mtu(self) -> int | None:
+        """Negotiated MTU from CoreBluetooth, if the backend exposes it."""
+        try:
+            manager = self._server.peripheral_manager_delegate.peripheral_manager
+            value = manager.maximumUpdateValueLength
+            mtu = (value() if callable(value) else value) + 3
+            return int(mtu) if mtu > 23 else None
+        except Exception:
+            return None
 
     async def _connection_watcher(self) -> None:
         # bless 0.3.0 has no subscribe callbacks; poll its is_connected()
@@ -298,7 +324,7 @@ class BLECentral(BaseTransport):
             except Exception as e:
                 logger.warning(f"Failed to settle GATT cache: {e}")
 
-            logger.info("Connected to %s", address)
+            logger.info("Connected to %s (MTU %s)", address, getattr(self._client, "mtu_size", "?"))
 
             # Subscribe to TX notifications (incoming data from peripheral)
             await self._client.start_notify(
@@ -331,6 +357,14 @@ class BLECentral(BaseTransport):
 
     def is_connected(self) -> bool:
         return self._connected
+
+    @property
+    def max_chunk_payload(self) -> int:
+        try:
+            mtu = self._client.mtu_size if self._client else None
+        except Exception:
+            mtu = None
+        return _payload_for_mtu(mtu)
 
     def _handle_notification(self, sender, data: bytearray) -> None:
         """Handle incoming TX notification from the peripheral."""

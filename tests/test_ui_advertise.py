@@ -169,3 +169,183 @@ async def test_send_clears_input_and_saved_draft(tmp_path):
             assert db_manager.get_draft(contact.id) == ""
     finally:
         db_manager.close()
+
+
+async def test_unlock_shows_busy_state_without_freezing_ui(tmp_path, monkeypatch):
+    # Regression: Unlock ran the ~2.3s Argon2id derive synchronously on the
+    # UI thread, freezing the login screen. It now runs in a worker thread
+    # with the button showing progress.
+    import time
+
+    from textual.widgets import Button, Input
+
+    from messenger.crypto.keys import KeyManager as KeyManagerClass
+    from messenger.ui.app import LoginScreen
+
+    app, db_manager = _make_app(tmp_path)
+    db_manager.close()  # the unlock handler will reopen it
+    snapshots = []
+
+    async def snapshot_button():
+        button = app.screen.query_one("#unlock-btn", Button)
+        snapshots.append((str(button.label), button.disabled))
+
+    def slow_load(self, passphrase):
+        # Runs in the worker thread; snapshot the UI from the loop thread
+        # while the derive is still in flight.
+        asyncio.run_coroutine_threadsafe(snapshot_button(), loop).result(timeout=5)
+        time.sleep(0.3)
+        return True
+
+    monkeypatch.setattr(KeyManagerClass, "load", slow_load)
+    try:
+        async with app.run_test() as pilot:
+            loop = asyncio.get_running_loop()
+            await pilot.pause()
+            assert isinstance(app.screen, LoginScreen)
+            app.screen.query_one("#passphrase-input", Input).value = "popup-test-passphrase"
+
+            await pilot.click("#unlock-btn")
+            await asyncio.sleep(0.9)
+            await pilot.pause()
+
+            assert snapshots == [("Unlocking…", True)]
+            assert isinstance(app.screen, MainScreen)
+    finally:
+        db_manager.close()
+
+
+async def test_refresh_messages_appends_and_prepends_without_rebuild(tmp_path):
+    from messenger.storage.models import (
+        Contact,
+        Message as ChatMessage,
+        MessageDirection,
+        MessageStatus,
+    )
+    from textual.containers import ScrollableContainer
+
+    app, db_manager = _make_app(tmp_path)
+    contact = Contact(name="Bob", public_key="b" * 64, verify_key="a" * 64)
+    db_manager.save_contact(contact)
+    m1 = ChatMessage(contact_id=contact.id, content="one", direction=MessageDirection.SENT, status=MessageStatus.PENDING)
+    m2 = ChatMessage(contact_id=contact.id, content="two", direction=MessageDirection.RECEIVED)
+    m3 = ChatMessage(contact_id=contact.id, content="three", direction=MessageDirection.SENT, status=MessageStatus.PENDING)
+    m0 = ChatMessage(contact_id=contact.id, content="zero", direction=MessageDirection.RECEIVED)
+    try:
+        async with app.run_test() as pilot:
+            main = MainScreen()
+            app.switch_screen(main)
+            await pilot.pause()
+            container = main.query_one("#chat-messages", ScrollableContainer)
+
+            main.refresh_messages(contact, [m1, m2])
+            await pilot.pause()
+            rows_before = list(container.children)
+            assert len(rows_before) == 2
+
+            # Status change + append: existing row widgets are reused.
+            m1.status = MessageStatus.DELIVERED
+            main.refresh_messages(contact, [m1, m2, m3])
+            await pilot.pause()
+            rows_after = list(container.children)
+            assert len(rows_after) == 3
+            assert rows_after[0] is rows_before[0]
+            assert rows_after[1] is rows_before[1]
+            assert "(delivered)" in str(rows_after[0].content)
+
+            # Load-older prepend: older row inserted at the top, others kept.
+            main.refresh_messages(contact, [m0, m1, m2, m3])
+            await pilot.pause()
+            rows_prepended = list(container.children)
+            assert len(rows_prepended) == 4
+            assert rows_prepended[1] is rows_before[0]
+            assert "zero" in str(rows_prepended[0].content)
+    finally:
+        db_manager.close()
+
+
+async def test_receive_tries_connected_contact_first(tmp_path):
+    from messenger.crypto.encryption import MessageEncryptor
+    from messenger.storage.models import Contact
+    from messenger.transport.protocol import MessageType
+
+    app, db_manager = _make_app(tmp_path)
+    senders = []
+    contacts = []
+    for i in range(2):
+        km = KeyManager(keys_dir=tmp_path / f"sender{i}")
+        km.generate()
+        senders.append(km)
+        contact = Contact(
+            name=f"S{i}",
+            public_key=km.public_key_hex,
+            verify_key=km.identity_hex,
+            kem_key=km.kem_public_key,
+            pq_verify_key=km.pq_verify_key,
+        )
+        db_manager.save_contact(contact)
+        contacts.append(contact)
+
+    connected = contacts[1]
+    app._connected_contact_id = connected.id
+    order = []
+    original = app.key_manager.decapsulate_message_key
+
+    def recording(peer_public, peer_kem, kemct, eph):
+        order.append(peer_public)
+        return original(peer_public, peer_kem, kemct, eph)
+
+    app.key_manager.decapsulate_message_key = recording
+    sender_km = senders[1]
+    mk, kemct, eph = sender_km.encapsulate_message_key(
+        app.key_manager.public_key_hex, app.key_manager.kem_public_key
+    )
+    blob = MessageEncryptor(mk, sender_km.signing_key, sender_km.mldsa_private_key).encrypt(
+        "hi from connected", kemct, bytes.fromhex(eph)
+    )
+    try:
+        async with app.run_test() as pilot:
+            app.switch_screen(MainScreen())
+            await pilot.pause()
+            await app._handle_complete_message(MessageType.TEXT_MESSAGE, blob)
+            await pilot.pause()
+            assert order[0] == connected.public_key
+            messages = db_manager.get_messages(connected.id)
+            assert [m.content for m in messages] == ["hi from connected"]
+    finally:
+        db_manager.close()
+
+
+async def test_relay_counts_cache_avoids_redecoding(tmp_path, monkeypatch):
+    from messenger.transport.mesh import RelayEnvelope
+
+    app, db_manager = _make_app(tmp_path)
+    dest_a, dest_b = "d" * 64, "e" * 64
+    envelopes = [
+        RelayEnvelope.create("message", "a" * 64, dest_a, b"p1", packet_id=f"{1:064x}"),
+        RelayEnvelope.create("message", "a" * 64, dest_a, b"p2", packet_id=f"{2:064x}"),
+        RelayEnvelope.create("ack", "a" * 64, dest_b, b"p3"),
+    ]
+    for env in envelopes:
+        db_manager.queue_relay(env.packet_id, env.encode(), "")
+
+    decode_calls = []
+    original_decode = RelayEnvelope.decode.__func__
+
+    def counting_decode(cls, raw):
+        decode_calls.append(1)
+        return original_decode(cls, raw)
+
+    monkeypatch.setattr(RelayEnvelope, "decode", classmethod(counting_decode))
+    try:
+        assert app._relay_counts() == {dest_a: 2, dest_b: 1}
+        assert len(decode_calls) == 3
+        assert app._relay_counts() == {dest_a: 2, dest_b: 1}
+        assert len(decode_calls) == 3  # cached: no re-decode
+
+        extra = RelayEnvelope.create("ack", "a" * 64, dest_b, b"p4")
+        db_manager.queue_relay(extra.packet_id, extra.encode(), "")
+        assert app._relay_counts() == {dest_a: 2, dest_b: 2}
+        assert len(decode_calls) == 4  # only the new packet decoded
+    finally:
+        db_manager.close()

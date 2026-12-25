@@ -262,21 +262,29 @@ PYTHON="$VENV_DIR/bin/python3"
 ok "Virtual environment activated ($($PYTHON --version))."
 
 # ── Step 6: Upgrade pip & Install Project ────────────────────────────
-# Bootstrap pip if it's not available in the venv
-if ! "$PYTHON" -m pip --version &>/dev/null; then
-    info "Bootstrapping pip (ensurepip not available) …"
-    curl -sSL https://bootstrap.pypa.io/get-pip.py -o /tmp/get-pip.py
-    "$PYTHON" /tmp/get-pip.py --quiet
-    rm -f /tmp/get-pip.py
-    ok "pip bootstrapped."
+# Reinstalling an already-installed editable package costs ~1.5s per launch;
+# skip it unless the package (or the test runner) is missing.
+if "$PYTHON" -m pip show phantom-messenger >/dev/null 2>&1 \
+    && { [ "$MODE" != "test" ] || "$PYTHON" -c "import pytest" >/dev/null 2>&1; }; then
+    info "Phantom Messenger already installed — skipping reinstall."
+    info "After dependency changes, reinstall with: $PYTHON -m pip install -e '.[dev]'"
 else
-    info "Upgrading pip …"
-    "$PYTHON" -m pip install --upgrade pip --quiet
-fi
+    # Bootstrap pip if it's not available in the venv
+    if ! "$PYTHON" -m pip --version &>/dev/null; then
+        info "Bootstrapping pip (ensurepip not available) …"
+        curl -sSL https://bootstrap.pypa.io/get-pip.py -o /tmp/get-pip.py
+        "$PYTHON" /tmp/get-pip.py --quiet
+        rm -f /tmp/get-pip.py
+        ok "pip bootstrapped."
+    else
+        info "Upgrading pip …"
+        "$PYTHON" -m pip install --upgrade pip --quiet
+    fi
 
-info "Installing Phantom Messenger and dependencies …"
-"$PYTHON" -m pip install -e ".[dev]" --quiet
-ok "All Python dependencies installed."
+    info "Installing Phantom Messenger and dependencies …"
+    "$PYTHON" -m pip install -e ".[dev]" --quiet
+    ok "All Python dependencies installed."
+fi
 
 # ── Step 7: Run Tests (if requested or default run) ──────────────────
 if [ "$MODE" = "test" ]; then

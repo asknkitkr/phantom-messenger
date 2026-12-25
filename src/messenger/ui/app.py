@@ -76,43 +76,6 @@ from messenger.transport.mesh import MAX_HOPS, RelayEnvelope
 
 logger = logging.getLogger(__name__)
 
-_TEXT = {
-    "en": {
-        "contacts": "  CONTACTS",
-        "search": "Search contacts and messages",
-        "connect": "Connect Nearby",
-        "advertise": "Advertise",
-        "keys": "My Keys",
-        "tools": "Tools",
-        "type_message": "Type a message...",
-        "send": "Send",
-        "select_contact": "  Select a contact",
-    },
-    "hi": {
-        "contacts": "  संपर्क",
-        "search": "संपर्क और संदेश खोजें",
-        "connect": "पास के डिवाइस से जुड़ें",
-        "advertise": "प्रसारण शुरू करें",
-        "keys": "मेरी कुंजियां",
-        "tools": "उपकरण",
-        "type_message": "संदेश लिखें...",
-        "send": "भेजें",
-        "select_contact": "  संपर्क चुनें",
-    },
-    "es": {
-        "contacts": "  CONTACTOS",
-        "search": "Buscar contactos y mensajes",
-        "connect": "Conectar cerca",
-        "advertise": "Anunciar",
-        "keys": "Mis claves",
-        "tools": "Herramientas",
-        "type_message": "Escribe un mensaje...",
-        "send": "Enviar",
-        "select_contact": "  Selecciona un contacto",
-    },
-}
-
-
 # ======================================================================
 # CSS Stylesheet
 # ======================================================================
@@ -889,37 +852,6 @@ class AdvertiseStatusScreen(Screen):
         self.dismiss()
 
 
-class LanguageScreen(Screen):
-    """Select the primary terminal interface language."""
-
-    BINDINGS = [Binding("escape", "dismiss", "Close")]
-
-    def compose(self) -> ComposeResult:
-        yield Container(
-            Static("LANGUAGE", id="scan-title"),
-            Static("The main chat screen updates immediately. Some detailed dialogs remain in English.", id="scan-status"),
-            Button("English", classes="language-choice", id="language-en"),
-            Button("हिन्दी", classes="language-choice", id="language-hi"),
-            Button("Español", classes="language-choice", id="language-es"),
-            Button("Close", variant="default", id="close-language-btn"),
-            id="scan-container",
-        )
-
-    @on(Button.Pressed, ".language-choice")
-    def choose_language(self, event: Button.Pressed) -> None:
-        self.app.post_message(self.SetLanguage(event.button.id.removeprefix("language-")))
-        self.dismiss()
-
-    @on(Button.Pressed, "#close-language-btn")
-    def close_language(self) -> None:
-        self.dismiss()
-
-    class SetLanguage(TMessage):
-        def __init__(self, code: str) -> None:
-            super().__init__()
-            self.code = code
-
-
 class KeyboardHelpScreen(Screen):
     BINDINGS = [Binding("escape", "dismiss", "Close")]
 
@@ -971,7 +903,6 @@ class ToolsScreen(Screen):
                 Button("Message Expiry", id="tool-expiry"),
                 Button("Relay Dashboard", id="tool-relay"),
                 Button("Emergency Broadcast", variant="error", id="tool-broadcast"),
-                Button("Language", id="tool-language"),
                 Button("Export Conversation", id="tool-export", disabled=not self.contact_id),
                 Button("Encrypted Backup / Restore", id="tool-backup"),
                 Button("Panic Wipe", variant="error", id="tool-panic-wipe"),
@@ -1011,10 +942,6 @@ class ToolsScreen(Screen):
     @on(Button.Pressed, "#tool-broadcast")
     def emergency_broadcast(self) -> None:
         self._select("broadcast")
-
-    @on(Button.Pressed, "#tool-language")
-    def language(self) -> None:
-        self._select("language")
 
     @on(Button.Pressed, "#tool-export")
     def export(self) -> None:
@@ -1077,16 +1004,16 @@ class MainScreen(Screen):
         )
         with Horizontal(id="main-layout"):
             with Vertical(id="sidebar"):
-                yield Static(self.app.t("contacts"), id="sidebar-header")
-                yield Input(placeholder=self.app.t("search"), id="contact-search")
+                yield Static("  CONTACTS", id="sidebar-header")
+                yield Input(placeholder="Search contacts and messages", id="contact-search")
                 yield ListView(id="contact-list")
-                yield Button(self.app.t("connect"), variant="primary", id="add-contact-btn")
-                yield Button(self.app.t("advertise"), variant="default", id="advertise-btn")
-                yield Button(self.app.t("keys"), variant="default", id="show-keys-btn")
-                yield Button(self.app.t("tools"), variant="default", id="tools-btn")
+                yield Button("Connect Nearby", variant="primary", id="add-contact-btn")
+                yield Button("Advertise", variant="default", id="advertise-btn")
+                yield Button("My Keys", variant="default", id="show-keys-btn")
+                yield Button("Tools", variant="default", id="tools-btn")
             with Vertical(id="right-panel"):
                 with Vertical(id="chat-panel"):
-                    yield Static(self.app.t("select_contact"), id="chat-header", markup=False)
+                    yield Static("  Select a contact", id="chat-header", markup=False)
                     yield Button("Load older messages", variant="default", id="load-older-btn")
                     yield ScrollableContainer(
                         Static(
@@ -1099,19 +1026,22 @@ class MainScreen(Screen):
                     )
                     with Horizontal(id="message-input-bar"):
                         yield Input(
-                            placeholder=self.app.t("type_message"),
+                            placeholder="Type a message...",
                             id="message-input",
                             max_length=MAX_MESSAGE_LENGTH,
                         )
-                        yield Button(self.app.t("send"), variant="primary", id="send-btn")
+                        yield Button("Send", variant="primary", id="send-btn")
         yield Footer()
 
     def on_mount(self) -> None:
         """When MainScreen is fully mounted, ask the app to populate contacts."""
         self._visible_messages = []
+        self._rendered_ids = []
+        self._row_by_id = {}
+        self._row_text = {}
+        self._rendered_contact_id = None
         self._draft_timer = None
         self.query_one("#load-older-btn", Button).disabled = True
-        self.apply_language()
         self.set_interval(60, self.app.expire_messages)
         self.app.post_message(self.RefreshRequest())
 
@@ -1227,19 +1157,6 @@ class MainScreen(Screen):
     def action_show_help(self) -> None:
         self.app.push_screen(KeyboardHelpScreen())
 
-    def apply_language(self) -> None:
-        """Refresh the main screen labels after changing language."""
-        self.query_one("#sidebar-header", Static).update(self.app.t("contacts"))
-        self.query_one("#contact-search", Input).placeholder = self.app.t("search")
-        self.query_one("#add-contact-btn", Button).label = self.app.t("connect")
-        self.query_one("#advertise-btn", Button).label = self.app.t("advertise")
-        self.query_one("#show-keys-btn", Button).label = self.app.t("keys")
-        self.query_one("#tools-btn", Button).label = self.app.t("tools")
-        self.query_one("#message-input", Input).placeholder = self.app.t("type_message")
-        self.query_one("#send-btn", Button).label = self.app.t("send")
-        if self.selected_contact is None:
-            self.query_one("#chat-header", Static).update(self.app.t("select_contact"))
-
     class ShowKeys(TMessage):
         pass
 
@@ -1333,54 +1250,109 @@ class MainScreen(Screen):
         message_input = self.query_one("#message-input", Input)
         message_input.value = self.app.db_manager.get_draft(contact.id)
         message_input.disabled = contact.blocked
-        message_input.placeholder = "Contact is blocked" if contact.blocked else self.app.t("type_message")
+        message_input.placeholder = "Contact is blocked" if contact.blocked else "Type a message..."
         self.query_one("#send-btn", Button).disabled = contact.blocked
 
         container = self.query_one("#chat-messages", ScrollableContainer)
-        container.remove_children()
         self._visible_messages = list(messages)
         load_older = self.query_one("#load-older-btn", Button)
         load_older.disabled = len(messages) < 100
 
+        ids = [m.id for m in messages]
+        same_contact = contact.id == self._rendered_contact_id
         if not messages:
-            container.mount(
-                Static("No messages yet. Say hello!", classes="empty-chat-placeholder")
-            )
+            if not same_contact or self._rendered_ids:
+                container.remove_children()
+                container.mount(
+                    Static("No messages yet. Say hello!", classes="empty-chat-placeholder")
+                )
+            self._rendered_ids = []
+            self._row_by_id = {}
+            self._row_text = {}
+            self._rendered_contact_id = contact.id
             return
 
-        for msg in messages:
-            direction_class = (
-                "msg-sent" if msg.direction == MessageDirection.SENT else "msg-received"
-            )
-            prefix = "You" if msg.direction == MessageDirection.SENT else contact.name or contact.short_id
-            delivery_status = ""
-            if msg.direction == MessageDirection.SENT:
-                if msg.status == MessageStatus.DELIVERED:
-                    delivery_status = " (delivered)"
-                elif msg.status == MessageStatus.FAILED:
-                    delivery_status = " (not sent; will retry when connected)"
-                else:
-                    delivery_status = " (waiting to send)"
-            elif msg.is_read:
-                delivery_status = " (read on this device)"
+        append_case = same_contact and ids[: len(self._rendered_ids)] == self._rendered_ids
+        prepend_case = (
+            same_contact
+            and bool(self._rendered_ids)
+            and ids[-len(self._rendered_ids) :] == self._rendered_ids
+        )
+        if append_case or prepend_case:
+            # Update rows whose status text changed (e.g. waiting -> delivered).
+            for msg in messages:
+                if msg.id in self._row_by_id:
+                    text, _ = self._message_text(msg, contact)
+                    if self._row_text.get(msg.id) != text:
+                        self._row_by_id[msg.id].update(text)
+                        self._row_text[msg.id] = text
+            if append_case:
+                if not self._rendered_ids:
+                    container.remove_children()  # drop the empty-chat placeholder
+                for msg in messages[len(self._rendered_ids) :]:
+                    text, direction_class = self._message_text(msg, contact)
+                    row = Static(text, classes=f"msg-row {direction_class}", markup=False)
+                    container.mount(row)
+                    self._row_by_id[msg.id] = row
+                    self._row_text[msg.id] = text
+            else:  # prepend_case: older messages loaded above the current window
+                first_row = self._row_by_id[self._rendered_ids[0]]
+                for msg in messages[: len(ids) - len(self._rendered_ids)]:
+                    text, direction_class = self._message_text(msg, contact)
+                    row = Static(text, classes=f"msg-row {direction_class}", markup=False)
+                    container.mount(row, before=first_row)
+                    self._row_by_id[msg.id] = row
+                    self._row_text[msg.id] = text
+            self._rendered_ids = ids
+        else:
+            container.remove_children()
+            self._row_by_id = {}
+            self._row_text = {}
+            for msg in messages:
+                text, direction_class = self._message_text(msg, contact)
+                row = Static(text, classes=f"msg-row {direction_class}", markup=False)
+                container.mount(row)
+                self._row_by_id[msg.id] = row
+                self._row_text[msg.id] = text
+            self._rendered_ids = ids
+            self._rendered_contact_id = contact.id
 
-            line = Static(
-                f"[{msg.date_display} {msg.time_display}] {prefix}: {msg.content}{delivery_status}",
-                classes=f"msg-row {direction_class}",
-                markup=False,
-            )
-            container.mount(line)
-
-        # Scroll to bottom
+        # Scroll to bottom (the load-older caller scrolls back up afterwards)
         container.scroll_end(animate=False)
 
+    def _message_text(self, msg: ChatMessage, contact: Contact) -> tuple[str, str]:
+        direction_class = (
+            "msg-sent" if msg.direction == MessageDirection.SENT else "msg-received"
+        )
+        prefix = "You" if msg.direction == MessageDirection.SENT else contact.name or contact.short_id
+        delivery_status = ""
+        if msg.direction == MessageDirection.SENT:
+            if msg.status == MessageStatus.DELIVERED:
+                delivery_status = " (delivered)"
+            elif msg.status == MessageStatus.FAILED:
+                delivery_status = " (not sent; will retry when connected)"
+            else:
+                delivery_status = " (waiting to send)"
+        elif msg.is_read:
+            delivery_status = " (read on this device)"
+        text = f"[{msg.date_display} {msg.time_display}] {prefix}: {msg.content}{delivery_status}"
+        return text, direction_class
+
     _visible_messages: list[ChatMessage] = []
+    _rendered_ids: list[str] = []
+    _row_by_id: dict[str, Static] = {}
+    _row_text: dict[str, str] = {}
+    _rendered_contact_id: str | None = None
 
     def clear_chat(self) -> None:
         self._visible_messages = []
-        self.query_one("#chat-header", Static).update(self.app.t("select_contact"))
+        self._rendered_ids = []
+        self._row_by_id = {}
+        self._row_text = {}
+        self._rendered_contact_id = None
+        self.query_one("#chat-header", Static).update("  Select a contact")
         self.query_one("#message-input", Input).disabled = False
-        self.query_one("#message-input", Input).placeholder = self.app.t("type_message")
+        self.query_one("#message-input", Input).placeholder = "Type a message..."
         self.query_one("#send-btn", Button).disabled = False
         self.query_one("#chat-messages", ScrollableContainer).remove_children()
         self.query_one("#chat-messages", ScrollableContainer).mount(
@@ -1662,7 +1634,6 @@ class PhantomApp(App):
         **kwargs,
     ) -> None:
         super().__init__(**kwargs)
-        self.language = "en"
         self.key_manager = key_manager
         self.db_manager = db_manager
         self.transport = transport
@@ -1671,15 +1642,7 @@ class PhantomApp(App):
         self._pending_deliveries: dict[bytes, ChatMessage] = {}
         self._sending_message_ids: set[str] = set()
         self._connected_contact_id: str | None = None
-
-    def t(self, key: str) -> str:
-        """Return a translated primary-interface label."""
-        return _TEXT.get(self.language, _TEXT["en"]).get(key, _TEXT["en"].get(key, key))
-
-    def _load_language(self) -> None:
-        language = self.db_manager.get_setting("language", "en")
-        self.language = language if language in _TEXT else "en"
-
+        self._relay_dest_cache: dict[str, str] = {}
 
     def on_unmount(self) -> None:
         if self.transport:
@@ -1752,7 +1715,6 @@ class PhantomApp(App):
                 self.db_manager.restore_profile_data(snapshot)
                 self.db_manager.rekey(message.new_password)
                 self.key_manager.restore_private_bundle(key_bundle, message.new_password)
-                self._load_language()
                 self._pending_deliveries.clear()
                 self._sending_message_ids.clear()
                 if self.transport and self.transport.is_connected():
@@ -1767,7 +1729,7 @@ class PhantomApp(App):
             self.notify(f"Backup could not be completed: {exc}", severity="error")
 
     @on(LoginScreen.Unlock)
-    def handle_unlock(self, message: LoginScreen.Unlock) -> None:
+    async def handle_unlock(self, message: LoginScreen.Unlock) -> None:
         passphrase = message.passphrase
 
         if not self.key_manager.has_keys():
@@ -1777,20 +1739,28 @@ class PhantomApp(App):
             )
             return
 
-        # Load keys
-        if not self.key_manager.load(passphrase):
-            self.notify("Wrong passphrase. Try again.", severity="error")
-            return
-
+        # The Argon2id derive takes ~2s; run it off the UI thread so the
+        # login screen stays responsive (busy button) instead of freezing.
+        self._set_login_busy(True, "#unlock-btn", "Unlocking…")
         try:
-            if self.key_manager.upgrade_security_material(passphrase):
+            if not await asyncio.to_thread(self.key_manager.load, passphrase):
+                self.notify("Wrong passphrase. Try again.", severity="error")
+                return
+            try:
+                upgraded = await asyncio.to_thread(
+                    self.key_manager.upgrade_security_material, passphrase
+                )
+            except Exception as exc:
+                logger.error("Could not upgrade protected key material: %s", exc)
+                self.notify("Could not upgrade protected key material. Your profile was not opened.", severity="error")
+                return
+            if upgraded:
                 self.notify("Your profile was upgraded with post-quantum keys.", severity="information")
-        except Exception as exc:
-            logger.error("Could not upgrade protected key material: %s", exc)
-            self.notify("Could not upgrade protected key material. Your profile was not opened.", severity="error")
-            return
+        finally:
+            self._set_login_busy(False, "#unlock-btn", "Unlocking…")
 
-        # Open database
+        # Open database (SQLCipher KDF is ~50ms; keep on the UI thread -
+        # sqlite connections are bound to their creating thread)
         if not self.db_manager.open(passphrase):
             self.notify(
                 f"Failed to open database: check {DATA_DIR / 'phantom.log'}",
@@ -1798,12 +1768,10 @@ class PhantomApp(App):
             )
             return
 
-        self._load_language()
-
         self._enter_main()
 
     @on(LoginScreen.CreateIdentity)
-    def handle_create_identity(self, message: LoginScreen.CreateIdentity) -> None:
+    async def handle_create_identity(self, message: LoginScreen.CreateIdentity) -> None:
         passphrase = message.passphrase
 
         if self.key_manager.has_keys():
@@ -1817,20 +1785,38 @@ class PhantomApp(App):
             )
             return
 
-        self._load_language()
-
         self.key_manager.generate()
-        self.key_manager.save(passphrase)
-
-        if not self.key_manager.load(passphrase):
-            self.notify("Failed to load newly created keys.", severity="error")
-            return
+        self._set_login_busy(True, "#create-btn", "Creating…")
+        try:
+            await asyncio.to_thread(self.key_manager.save, passphrase)
+        finally:
+            self._set_login_busy(False, "#create-btn", "Creating…")
+        # Keys are already in memory from generate(); load() would only
+        # re-run the ~2s Argon2id derive to decrypt what save() just wrote.
 
         self.notify(
             f"Identity created! Your public key:\n{self.key_manager.public_key_hex[:16]}...",
             severity="information",
         )
         self._enter_main()
+
+    def _set_login_busy(self, busy: bool, button_id: str, busy_label: str) -> None:
+        """Disable login inputs and show progress on the busy button."""
+        login = next(
+            (s for s in reversed(self.screen_stack) if isinstance(s, LoginScreen)),
+            None,
+        )
+        if login is None:
+            return
+        try:
+            button = login.query_one(button_id, Button)
+            button.disabled = busy
+            button.label = busy_label if busy else (
+                "Unlock" if button_id == "#unlock-btn" else "Create Identity"
+            )
+            login.query_one("#passphrase-input", Input).disabled = busy
+        except NoMatches:
+            pass
 
     def _enter_main(self) -> None:
         """Switch to the main screen and start BLE transport."""
@@ -1917,8 +1903,6 @@ class PhantomApp(App):
             self.push_screen(RelayDashboardScreen(self._relay_dashboard_entries()))
         elif message.action == "broadcast":
             self.push_screen(EmergencyBroadcastScreen())
-        elif message.action == "language":
-            self.push_screen(LanguageScreen())
         elif message.action == "panic-wipe":
             self.push_screen(PanicWipeScreen())
         elif message.action == "export" and contact_id:
@@ -1943,16 +1927,6 @@ class PhantomApp(App):
         current = next((screen for screen in self.screen_stack if isinstance(screen, MainScreen)), None)
         if current and current.selected_contact:
             self._refresh_chat(current.selected_contact)
-
-    @on(LanguageScreen.SetLanguage)
-    def handle_language(self, message: LanguageScreen.SetLanguage) -> None:
-        if message.code not in _TEXT:
-            return
-        self.language = message.code
-        self.db_manager.set_setting("language", message.code)
-        current = next((screen for screen in self.screen_stack if isinstance(screen, MainScreen)), None)
-        if current:
-            current.apply_language()
 
     @on(EmergencyBroadcastScreen.Broadcast)
     def handle_emergency_broadcast(self, message: EmergencyBroadcastScreen.Broadcast) -> None:
@@ -2408,6 +2382,10 @@ class PhantomApp(App):
             logger.warning("Ignoring a message without a valid hybrid envelope.")
             return False
         contacts = self.db_manager.get_all_contacts()
+        # The connected peer is almost certainly the sender; trial-decrypting
+        # with them first avoids ~1ms per other contact on every message.
+        if self._connected_contact_id:
+            contacts.sort(key=lambda c: c.id != self._connected_contact_id)
         matched_contact = None
 
         for contact in contacts:
@@ -2600,13 +2578,20 @@ class PhantomApp(App):
                 break
 
     def _relay_counts(self) -> dict[str, int]:
+        # Cache destination per packet_id: a packet's destination never
+        # changes, so only newly queued packets need decoding on refresh.
         counts: dict[str, int] = {}
-        for _, raw, _, _ in self.db_manager.get_relay_queue_details():
-            try:
-                destination = RelayEnvelope.decode(raw).destination
-            except ValueError:
-                continue
+        cache: dict[str, str] = {}
+        for packet_id, raw, _, _ in self.db_manager.get_relay_queue_details():
+            destination = self._relay_dest_cache.get(packet_id)
+            if destination is None:
+                try:
+                    destination = RelayEnvelope.decode(raw).destination
+                except ValueError:
+                    continue
+            cache[packet_id] = destination
             counts[destination] = counts.get(destination, 0) + 1
+        self._relay_dest_cache = cache
         return counts
 
     def _relay_dashboard_entries(self) -> list[str]:

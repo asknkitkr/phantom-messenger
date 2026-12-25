@@ -175,9 +175,9 @@ class TestDatabaseMessages:
         assert [message.content for message in db.get_messages(contact.id)] == ["new"]
 
     def test_settings_are_persisted(self, db):
-        db.set_setting("language", "hi")
+        db.set_setting("theme", "dark")
 
-        assert db.get_setting("language") == "hi"
+        assert db.get_setting("theme") == "dark"
 
     def test_delete_contact_cascades_messages(self, db, contact):
         db.save_message(

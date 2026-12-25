@@ -36,7 +36,7 @@ BLE_TX_CHAR_UUID = "7e5c4a3b-2d1e-0f9a-8b7c-6d5e4f3a2b1d"  # Notify (server → 
 BLE_RX_CHAR_UUID = "7e5c4a3b-2d1e-0f9a-8b7c-6d5e4f3a2b1e"  # Write  (client → server)
 
 BLE_DEVICE_NAME = "Phantom"
-BLE_MAX_PACKET_SIZE = 182  # Cap protocol frames; fits a 185-byte negotiated MTU
+BLE_MAX_PACKET_SIZE = 512  # Absolute protocol frame cap; transports clamp to negotiated MTU
 
 # ---------------------------------------------------------------------------
 # Crypto

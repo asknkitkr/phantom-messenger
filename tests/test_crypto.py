@@ -67,7 +67,7 @@ class TestKeyManager:
         reloaded = KeyManager(keys_dir=keys_dir)
         assert reloaded.load("legacy-passphrase") is True
         assert reloaded.identity_hex == old_identity
-        assert (keys_dir / "identity.key").read_bytes().startswith(b"PMK2")
+        assert (keys_dir / "identity.key").read_bytes().startswith(b"PMK3")
 
     def test_bundle_fingerprint_is_symmetric_and_binds_all_keys(self, tmp_path):
         alice = KeyManager(keys_dir=tmp_path / "alice")
@@ -242,3 +242,38 @@ class TestMessageEncryptor:
 
     def test_is_valid_text_empty(self):
         assert MessageEncryptor.is_valid_text("") is True
+
+
+def test_pmk2_identity_loads_and_upgrades_to_pmk3(tmp_path):
+    """MODERATE-era PMK2 files still load, then upgrade to fast PMK3."""
+    from nacl.secret import SecretBox as _SB
+    from nacl.utils import random as _random
+    from nacl.pwhash import argon2id as _argon2id
+
+    keys_dir = tmp_path / "keys"
+    original = KeyManager(keys_dir=keys_dir)
+    original.generate()
+    salt = _random(_argon2id.SALTBYTES)
+    encrypted = b"PMK2" + salt + _SB(original._derive_key("pmk2-passphrase", salt)).encrypt(
+        json.dumps(original.export_private_bundle()).encode("utf-8")
+    )
+    (keys_dir / "identity.key").write_bytes(encrypted)
+    identity = original.identity_hex
+
+    loaded = KeyManager(keys_dir=keys_dir)
+    assert loaded.load("pmk2-passphrase") is True
+    assert loaded.identity_hex == identity
+    assert loaded.upgrade_security_material("pmk2-passphrase") is True
+    assert (keys_dir / "identity.key").read_bytes().startswith(b"PMK3")
+
+    reloaded = KeyManager(keys_dir=keys_dir)
+    assert reloaded.load("pmk2-passphrase") is True
+    assert reloaded.identity_hex == identity
+    assert reloaded.upgrade_security_material("pmk2-passphrase") is False
+
+
+def test_new_identity_is_pmk3(tmp_path):
+    km = KeyManager(keys_dir=tmp_path / "keys")
+    km.generate()
+    km.save("fresh-passphrase")
+    assert (tmp_path / "keys" / "identity.key").read_bytes().startswith(b"PMK3")
