@@ -90,7 +90,16 @@ CREATE TABLE IF NOT EXISTS relay_queue (
     packet_id TEXT PRIMARY KEY,
     envelope BLOB NOT NULL,
     via TEXT NOT NULL DEFAULT '',
-    created_at REAL NOT NULL
+    created_at REAL NOT NULL,
+    priority INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS shelter_messages (
+    packet_id TEXT PRIMARY KEY,
+    sender TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL DEFAULT '',
+    payload TEXT NOT NULL DEFAULT '',
+    received_at REAL NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS relay_seen (
@@ -121,6 +130,13 @@ class DatabaseManager:
     def __init__(self, db_path: Path = DB_PATH) -> None:
         self._db_path = db_path
         self._conn: Optional[sqlite3.Connection] = None
+        self._relay_queue_cap = 500
+        self._relay_retention_seconds = 7 * 86400
+
+    def set_disaster_profile(self, on: bool) -> None:
+        """Raise relay retention caps while Disaster Mode is active."""
+        self._relay_queue_cap = 2000 if on else 500
+        self._relay_retention_seconds = (30 * 86400) if on else (7 * 86400)
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -220,6 +236,9 @@ class DatabaseManager:
             self._db.execute("ALTER TABLE contacts ADD COLUMN kem_key TEXT NOT NULL DEFAULT ''")
         if "pq_verify_key" not in columns:
             self._db.execute("ALTER TABLE contacts ADD COLUMN pq_verify_key TEXT NOT NULL DEFAULT ''")
+        queue_columns = {row[1] for row in self._db.execute("PRAGMA table_info(relay_queue)")}
+        if "priority" not in queue_columns:
+            self._db.execute("ALTER TABLE relay_queue ADD COLUMN priority INTEGER NOT NULL DEFAULT 1")
 
     def reset(self) -> None:
         """Close and remove the saved profile database."""
@@ -439,11 +458,14 @@ class DatabaseManager:
                 "SELECT contact_id, content FROM drafts"
             )],
             "relay_queue": [
-                [packet_id, bytes(envelope).hex(), via, created_at]
-                for packet_id, envelope, via, created_at in self._db.execute(
-                    "SELECT packet_id, envelope, via, created_at FROM relay_queue"
+                [packet_id, bytes(envelope).hex(), via, created_at, priority]
+                for packet_id, envelope, via, created_at, priority in self._db.execute(
+                    "SELECT packet_id, envelope, via, created_at, priority FROM relay_queue"
                 )
             ],
+            "shelter_messages": [list(row) for row in self._db.execute(
+                "SELECT packet_id, sender, kind, payload, received_at FROM shelter_messages"
+            )],
             "relay_seen": [list(row) for row in self._db.execute(
                 "SELECT packet_id, seen_at FROM relay_seen"
             )],
@@ -456,6 +478,7 @@ class DatabaseManager:
         with self._db:
             self._db.execute("DELETE FROM contacts")
             self._db.execute("DELETE FROM relay_queue")
+            self._db.execute("DELETE FROM shelter_messages")
             self._db.execute("DELETE FROM relay_seen")
             self._db.execute("DELETE FROM settings")
             self._db.executemany(
@@ -474,11 +497,15 @@ class DatabaseManager:
                 "INSERT INTO drafts VALUES (?, ?)", data.get("drafts", [])
             )
             self._db.executemany(
-                "INSERT INTO relay_queue VALUES (?, ?, ?, ?)",
+                "INSERT INTO relay_queue VALUES (?, ?, ?, ?, ?)",
                 [
-                    (packet_id, bytes.fromhex(encoded), via, created_at)
-                    for packet_id, encoded, via, created_at in data.get("relay_queue", [])
+                    (row[0], bytes.fromhex(row[1]), row[2], row[3], row[4] if len(row) > 4 else 1)
+                    for row in data.get("relay_queue", [])
                 ],
+            )
+            self._db.executemany(
+                "INSERT INTO shelter_messages VALUES (?, ?, ?, ?, ?)",
+                data.get("shelter_messages", []),
             )
             self._db.executemany(
                 "INSERT INTO relay_seen VALUES (?, ?)", data.get("relay_seen", [])
@@ -561,10 +588,14 @@ class DatabaseManager:
         return row[0] if row else ""
 
     def remember_relay(self, packet_id: str) -> bool:
-        self._db.execute("DELETE FROM relay_seen WHERE seen_at < ?", (time.time() - 7 * 86400,))
+        self._db.execute(
+            "DELETE FROM relay_seen WHERE seen_at < ?",
+            (time.time() - self._relay_retention_seconds,),
+        )
         self._db.execute(
             "DELETE FROM relay_seen WHERE packet_id IN ("
-            "SELECT packet_id FROM relay_seen ORDER BY seen_at DESC LIMIT -1 OFFSET 10000)"
+            "SELECT packet_id FROM relay_seen ORDER BY seen_at DESC LIMIT -1 OFFSET ?)",
+            (self._relay_queue_cap * 20,),
         )
         cursor = self._db.execute(
             "INSERT OR IGNORE INTO relay_seen(packet_id, seen_at) VALUES (?, ?)",
@@ -577,24 +608,62 @@ class DatabaseManager:
         self._db.execute("DELETE FROM relay_seen WHERE packet_id=?", (packet_id,))
         self._db.commit()
 
-    def queue_relay(self, packet_id: str, envelope: bytes, via: str = "") -> None:
+    def queue_relay(
+        self, packet_id: str, envelope: bytes, via: str = "", priority: int = 1
+    ) -> None:
         self._db.execute(
-            "INSERT OR REPLACE INTO relay_queue(packet_id, envelope, via, created_at) "
-            "VALUES (?, ?, ?, ?)",
-            (packet_id, envelope, via, time.time()),
+            "INSERT OR REPLACE INTO relay_queue(packet_id, envelope, via, created_at, priority) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (packet_id, envelope, via, time.time(), priority),
         )
         self._db.commit()
 
     def get_queued_relays(self) -> list[tuple[str, bytes, str]]:
-        self._db.execute("DELETE FROM relay_queue WHERE created_at < ?", (time.time() - 7 * 86400,))
+        self._db.execute(
+            "DELETE FROM relay_queue WHERE created_at < ?",
+            (time.time() - self._relay_retention_seconds,),
+        )
+        # Evict lowest-priority, oldest packets first when over capacity.
         self._db.execute(
             "DELETE FROM relay_queue WHERE packet_id IN ("
-            "SELECT packet_id FROM relay_queue ORDER BY created_at DESC LIMIT -1 OFFSET 500)"
+            "SELECT packet_id FROM relay_queue ORDER BY priority DESC, created_at DESC LIMIT -1 OFFSET ?)",
+            (self._relay_queue_cap,),
         )
         self._db.commit()
         return self._db.execute(
-            "SELECT packet_id, envelope, via FROM relay_queue ORDER BY created_at"
+            "SELECT packet_id, envelope, via FROM relay_queue ORDER BY priority DESC, created_at"
         ).fetchall()
+
+    def save_shelter_message(
+        self, packet_id: str, sender: str, kind: str, payload: dict
+    ) -> None:
+        import json
+
+        self._db.execute(
+            "INSERT OR IGNORE INTO shelter_messages(packet_id, sender, kind, payload, received_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (packet_id, sender, kind, json.dumps(payload), time.time()),
+        )
+        self._db.commit()
+
+    def get_shelter_messages(self, limit: int = 100) -> list[dict]:
+        import json
+
+        rows = self._db.execute(
+            "SELECT packet_id, sender, kind, payload, received_at FROM shelter_messages "
+            "ORDER BY received_at DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        return [
+            {
+                "packet_id": pid,
+                "sender": sender,
+                "kind": kind,
+                "payload": json.loads(payload_text),
+                "received_at": received_at,
+            }
+            for pid, sender, kind, payload_text, received_at in rows
+        ]
 
     def get_relay_queue_details(self) -> list[tuple[str, bytes, str, float]]:
         """Return relay packets and their last forwarding attempt for the dashboard."""

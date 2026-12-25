@@ -278,3 +278,70 @@ class TestDatabaseSecurity:
 
         assert not db_path.exists()
         assert not backup_path.exists()
+
+
+def test_disaster_profile_raises_relay_caps(db):
+    for i in range(600):
+        db.queue_relay(f"{i:064x}", b"x", "")
+    assert len(db.get_queued_relays()) == 500  # normal cap prunes to 500
+
+    db.set_disaster_profile(True)
+    for i in range(600, 1200):
+        db.queue_relay(f"{i:064x}", b"x", "")
+    assert len(db.get_queued_relays()) == 1100  # disaster cap keeps them
+
+    # Retention: a 10-day-old packet survives disaster profile (30 days),
+    # but is pruned under the normal 7-day retention.
+    db.queue_relay("f" * 64, b"x", "")
+    db._db.execute(
+        "UPDATE relay_queue SET created_at=? WHERE packet_id=?",
+        (time.time() - 10 * 86400, "f" * 64),
+    )
+    db._db.commit()
+    assert any(pid == "f" * 64 for pid, _, _ in db.get_queued_relays())
+
+    db.set_disaster_profile(False)
+    assert all(pid != "f" * 64 for pid, _, _ in db.get_queued_relays())
+
+
+def test_relay_priority_eviction_keeps_sos(db):
+    # Fill past the normal 500 cap with chat packets, then add SOS packets:
+    # eviction must drop low-priority chat, not SOS.
+    for i in range(500):
+        db.queue_relay(f"{i:064x}", b"x", "", priority=1)
+    assert len(db.get_queued_relays()) == 500
+    for i in range(500, 510):
+        db.queue_relay(f"{i:064x}", b"x", "", priority=3)
+    queued = db.get_queued_relays()
+    assert len(queued) == 500
+    queued_ids = {pid for pid, _, _ in queued}
+    assert all(f"{i:064x}" in queued_ids for i in range(500, 510))
+    # SOS packets forward first
+    assert queued[0][0] == f"{500:064x}"
+
+
+def test_shelter_messages_roundtrip(db):
+    db.save_shelter_message("p" * 36, "a" * 64, "sos", {"text": "SOS", "location": "Gate 2"})
+    rows = db.get_shelter_messages()
+    assert len(rows) == 1
+    assert rows[0]["kind"] == "sos"
+    assert rows[0]["payload"] == {"text": "SOS", "location": "Gate 2"}
+
+
+def test_relay_priority_column_migrates_existing_db(tmp_path):
+    # Simulate a pre-Phase-1 database: drop the column/table, reopen, and
+    # confirm migration restores them.
+    path = tmp_path / "old.db"
+    manager = DatabaseManager(db_path=path)
+    assert manager.open("migration-passphrase")
+    manager._db.execute("ALTER TABLE relay_queue DROP COLUMN priority")
+    manager._db.execute("DROP TABLE shelter_messages")
+    manager._db.commit()
+    manager.close()
+
+    reopened = DatabaseManager(db_path=path)
+    assert reopened.open("migration-passphrase")
+    reopened.queue_relay("a" * 64, b"x", "", priority=3)
+    assert reopened.get_queued_relays()[0][0] == "a" * 64
+    assert reopened.get_shelter_messages() == []
+    reopened.close()

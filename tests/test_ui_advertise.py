@@ -349,3 +349,106 @@ async def test_relay_counts_cache_avoids_redecoding(tmp_path, monkeypatch):
         assert len(decode_calls) == 4  # only the new packet decoded
     finally:
         db_manager.close()
+
+
+async def test_disaster_mode_login_toggle_unlock_resumes_and_persists(tmp_path, monkeypatch):
+    from textual.widgets import Button, Input
+
+    from messenger.transport.peripheral import BLEPeripheral
+    from messenger.ui.app import LoginScreen
+
+    async def fake_start(self):
+        self._advertising = True
+
+    monkeypatch.setattr(BLEPeripheral, "start", fake_start)
+    app, db_manager = _make_app(tmp_path)
+    db_manager.close()  # real unlock reopens it
+    try:
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            assert isinstance(app.screen, LoginScreen)
+
+            await pilot.click("#disaster-login-btn")
+            await pilot.pause()
+            login_btn = app.screen.query_one("#disaster-login-btn", Button)
+            assert str(login_btn.label) == "DISASTER MODE: ON"
+
+            app.screen.query_one("#passphrase-input", Input).value = "popup-test-passphrase"
+            await pilot.click("#unlock-btn")
+            for _ in range(25):
+                await pilot.pause()
+                await asyncio.sleep(0.2)
+                if isinstance(app.screen, MainScreen):
+                    break
+
+            assert isinstance(app.screen, MainScreen)
+            assert app.disaster_mode is True
+            assert db_manager.get_setting("disaster_mode") == "1"
+            panel = app.screen.query_one("#crisis-panel")
+            assert str(panel.styles.display) == "block"
+            assert app._disaster_task is not None and not app._disaster_task.done()
+
+            await pilot.click("#disaster-btn")  # exit disaster mode
+            await pilot.pause()
+            assert app.disaster_mode is False
+            assert db_manager.get_setting("disaster_mode") == "0"
+            assert str(panel.styles.display) == "none"
+    finally:
+        if app.disaster_mode:
+            app.set_disaster_mode(False)
+        db_manager.close()
+
+
+async def test_crisis_buttons_send_status_messages(tmp_path, monkeypatch):
+    from textual.widgets import Button, Input
+
+    from messenger.storage.models import Contact
+    from messenger.transport.peripheral import BLEPeripheral
+
+    async def fake_start(self):
+        self._advertising = True
+
+    monkeypatch.setattr(BLEPeripheral, "start", fake_start)
+    app, db_manager = _make_app(tmp_path)
+    contact = Contact(name="Bob", public_key="b" * 64, verify_key="a" * 64)
+    db_manager.save_contact(contact)
+    try:
+        async with app.run_test() as pilot:
+            main = MainScreen()
+            app.switch_screen(main)
+            await pilot.pause()
+            main.selected_contact = contact.id
+
+            await pilot.click("#disaster-btn")
+            await pilot.pause()
+            assert app.disaster_mode is True
+
+            main.query_one("#crisis-location", Input).value = "Gate 2"
+            await pilot.click("#crisis-sos-btn")
+            await pilot.pause()
+            await asyncio.sleep(0.2)
+            await pilot.pause()
+            contents = [m.content for m in db_manager.get_messages(contact.id)]
+            assert contents[-1] == "SOS — need help. Location: Gate 2"
+
+            await pilot.click("#crisis-ok-btn")
+            await pilot.pause()
+            await asyncio.sleep(0.2)
+            await pilot.pause()
+            contents = [m.content for m in db_manager.get_messages(contact.id)]
+            assert contents[-1].startswith("I'm OK")
+
+            power_btn = main.query_one("#crisis-power-btn", Button)
+            assert str(power_btn.label) == "Power: Battery saver"
+            await pilot.click("#crisis-power-btn")
+            await pilot.pause()
+            assert str(power_btn.label) == "Power: Fast scan"
+            assert app._disaster_fast_scan is True
+
+            await pilot.click("#disaster-btn")  # cleanup: stop the loop
+            await pilot.pause()
+            assert app.disaster_mode is False
+    finally:
+        if app.disaster_mode:
+            app.set_disaster_mode(False)
+        db_manager.close()

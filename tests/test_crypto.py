@@ -277,3 +277,21 @@ def test_new_identity_is_pmk3(tmp_path):
     km.generate()
     km.save("fresh-passphrase")
     assert (tmp_path / "keys" / "identity.key").read_bytes().startswith(b"PMK3")
+
+
+def test_broadcast_sign_verify_roundtrip(tmp_path):
+    km = KeyManager(keys_dir=tmp_path / "keys")
+    km.generate()
+    payload = {"sender": km.identity_hex, "kind": "sos", "text": "SOS — need help"}
+    blob = km.sign_broadcast(json.dumps(payload).encode("utf-8"))
+    assert KeyManager.verify_broadcast(blob) == payload
+
+
+def test_broadcast_tampered_payload_rejected(tmp_path):
+    km = KeyManager(keys_dir=tmp_path / "keys")
+    km.generate()
+    payload = {"sender": km.identity_hex, "kind": "status", "text": "I'm OK"}
+    blob = bytearray(km.sign_broadcast(json.dumps(payload).encode("utf-8")))
+    blob[10] ^= 0x01
+    with pytest.raises(ValueError):
+        KeyManager.verify_broadcast(bytes(blob))

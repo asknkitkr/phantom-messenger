@@ -29,6 +29,8 @@ _BUNDLE_CONTEXT = b"PhantomMessenger-KeyBundle-v3"
 _MESSAGE_KEY_CONTEXT = b"PhantomMessenger-HybridMessageKey-v3"
 _RECEIPT_CONTEXT = b"PhantomMessenger-DeliveryReceipt-v3"
 _RECEIPT_MAGIC = b"PMA3"
+_BROADCAST_CONTEXT = b"PhantomMessenger-Broadcast-v1"
+_BROADCAST_MAGIC = b"PMB1"
 _ED_SIGNATURE_SIZE = 64
 _MLDSA65_SIGNATURE_SIZE = 3309
 _MLKEM_PUBLIC_KEY_SIZE = 1184
@@ -296,6 +298,41 @@ class KeyManager:
             cls._decode_base64(pq_verify_key, _MLDSA_PUBLIC_KEY_SIZE)
         ).verify(pq_signature, signed, _RECEIPT_CONTEXT)
         return delivery_id
+
+    def sign_broadcast(self, payload: bytes) -> bytes:
+        """Sign a shelter/disaster broadcast payload (Ed25519 only).
+
+        Broadcasts are small and numerous; a 3.3KB ML-DSA signature on each
+        would make SOS messages 20x larger. Authenticity is by key
+        continuity (the sender key is inside the signed payload); private
+        messages keep the full dual PQ signatures.
+        """
+        signed = _BROADCAST_MAGIC + payload
+        return signed + self.signing_key.sign(_BROADCAST_CONTEXT + signed).signature
+
+    @classmethod
+    def verify_broadcast(cls, blob: bytes) -> dict:
+        """Verify a broadcast blob; return its JSON payload (incl. sender)."""
+        if len(blob) < len(_BROADCAST_MAGIC) + _ED_SIGNATURE_SIZE or not blob.startswith(
+            _BROADCAST_MAGIC
+        ):
+            raise ValueError("Invalid broadcast")
+        signed, signature = blob[:-_ED_SIGNATURE_SIZE], blob[-_ED_SIGNATURE_SIZE:]
+        try:
+            payload = json.loads(signed[len(_BROADCAST_MAGIC) :].decode("utf-8"))
+            sender = payload["sender"]
+            if not isinstance(sender, str) or len(bytes.fromhex(sender)) != 32:
+                raise ValueError("Invalid broadcast sender")
+            VerifyKey(sender.encode("ascii"), encoder=HexEncoder).verify(
+                _BROADCAST_CONTEXT + signed, signature
+            )
+        except ValueError:
+            raise
+        except Exception as exc:
+            raise ValueError("Invalid broadcast signature") from exc
+        if not isinstance(payload, dict):
+            raise ValueError("Invalid broadcast payload")
+        return payload
 
     def _derive_hybrid_message_key(
         self,

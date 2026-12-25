@@ -11,16 +11,26 @@ already queued in the database survive the upgrade.
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import struct
 import uuid
 from dataclasses import dataclass
 
-MAX_HOPS = 8
+MAX_HOPS = 16
 
 _MAGIC = b"PMR1"
 _HEADER_SIZE = len(_MAGIC) + 1 + 1 + 1 + 32 + 32 + 4
-_KINDS = ("message", "ack")
+_KINDS = ("message", "ack", "sos", "status", "request")
+
+# Well-known destination for open shelter broadcasts (everyone in range).
+SHELTER_CHANNEL_ID = hashlib.sha256(b"PhantomShelterChannel-v1").hexdigest()
+
+RELAY_PRIORITIES = {"sos": 3, "status": 2, "request": 2, "message": 1, "ack": 1}
+
+
+def priority_for(kind: str) -> int:
+    return RELAY_PRIORITIES.get(kind, 1)
 
 
 def _validate(envelope: "RelayEnvelope") -> None:

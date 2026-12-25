@@ -65,3 +65,18 @@ def test_binary_envelope_with_too_many_hops_rejected():
     env.hops_left = MAX_HOPS + 1
     with pytest.raises(ValueError):
         RelayEnvelope.decode(env.encode())
+
+
+def test_shelter_kinds_roundtrip():
+    from messenger.transport.mesh import SHELTER_CHANNEL_ID, priority_for
+
+    assert len(SHELTER_CHANNEL_ID) == 64
+    assert priority_for("sos") == 3
+    assert priority_for("status") == 2
+    assert priority_for("request") == 2
+    assert priority_for("message") == 1
+    for kind in ("sos", "status", "request"):
+        env = RelayEnvelope.create(kind, SOURCE, SHELTER_CHANNEL_ID, b"alert-payload")
+        decoded = RelayEnvelope.decode(env.encode())
+        assert decoded == env
+        assert decoded.destination == SHELTER_CHANNEL_ID

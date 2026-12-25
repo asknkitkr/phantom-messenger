@@ -72,7 +72,12 @@ from messenger.transport.protocol import (
     chunk_message,
     Chunk,
 )
-from messenger.transport.mesh import MAX_HOPS, RelayEnvelope
+from messenger.transport.mesh import (
+    MAX_HOPS,
+    SHELTER_CHANNEL_ID,
+    RelayEnvelope,
+    priority_for,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -294,6 +299,39 @@ Screen {
     margin: 0 1;
 }
 
+#disaster-btn {
+    height: 3;
+    margin: 0 1;
+    text-style: bold;
+}
+
+#crisis-panel {
+    display: none;
+    height: auto;
+    padding: 0 1;
+}
+
+#crisis-btn-row Button {
+    height: 3;
+    min-width: 16;
+    margin: 0 1 0 0;
+    text-style: bold;
+}
+
+#crisis-req-row Button {
+    height: 1;
+    min-width: 12;
+    margin: 0 1 0 0;
+}
+
+#crisis-loc-row {
+    height: auto;
+}
+
+#crisis-loc-row Input {
+    width: 1fr;
+}
+
 /* ---- Info Bar ---- */
 #info-bar {
     dock: bottom;
@@ -337,6 +375,7 @@ class LoginScreen(Screen):
                 id="create-btn",
             ),
             Button("Create New Profile", variant="error", id="new-profile-btn"),
+            Button("DISASTER MODE", variant="error", id="disaster-login-btn"),
             Static(
                 "This permanently deletes the identity, contacts, and messages in this profile. "
                 "You won't be able to recover them afterward. Type DELETE to continue.",
@@ -406,6 +445,13 @@ class LoginScreen(Screen):
             self._show_error("The passphrases don't match. Please try again.")
             return
         self.app.post_message(self.CreateIdentity(passphrase))
+
+    @on(Button.Pressed, "#disaster-login-btn")
+    def handle_disaster_toggle(self) -> None:
+        enabled = self.app.toggle_disaster_preference()
+        self.query_one("#disaster-login-btn", Button).label = (
+            "DISASTER MODE: ON" if enabled else "DISASTER MODE"
+        )
 
     @on(Button.Pressed, "#new-profile-btn")
     def handle_reset_profile(self) -> None:
@@ -852,6 +898,37 @@ class AdvertiseStatusScreen(Screen):
         self.dismiss()
 
 
+class ShelterFeedScreen(Screen):
+    """Local shelter/disaster broadcasts received or sent by this device."""
+
+    BINDINGS = [Binding("escape", "dismiss", "Close")]
+
+    def __init__(self, entries: list[str]) -> None:
+        super().__init__()
+        self.entries = entries
+
+    def compose(self) -> ComposeResult:
+        lines = "\n\n".join(self.entries) if self.entries else "No shelter messages yet."
+        yield VerticalScroll(
+            Container(
+                Static("SHELTER FEED", id="scan-title"),
+                Static(
+                    "Open local broadcasts — anyone in range can send these. "
+                    "Private chats stay end-to-end verified.",
+                    id="scan-status",
+                ),
+                Static(lines, markup=False),
+                Button("Close", variant="primary", id="close-shelter-feed-btn"),
+                id="scan-container",
+            ),
+            id="login-scroll",
+        )
+
+    @on(Button.Pressed, "#close-shelter-feed-btn")
+    def close_feed(self) -> None:
+        self.dismiss()
+
+
 class KeyboardHelpScreen(Screen):
     BINDINGS = [Binding("escape", "dismiss", "Close")]
 
@@ -997,6 +1074,7 @@ class MainScreen(Screen):
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
+        yield Button("DISASTER MODE", variant="error", id="disaster-btn")
         yield Static(
             "Not connected. Messages will wait on this device.",
             id="connection-status",
@@ -1024,13 +1102,27 @@ class MainScreen(Screen):
                         ),
                         id="chat-messages",
                     )
-                    with Horizontal(id="message-input-bar"):
-                        yield Input(
-                            placeholder="Type a message...",
-                            id="message-input",
-                            max_length=MAX_MESSAGE_LENGTH,
-                        )
-                        yield Button("Send", variant="primary", id="send-btn")
+                with Vertical(id="crisis-panel"):
+                    with Horizontal(id="crisis-btn-row"):
+                        yield Button("SOS", variant="error", id="crisis-sos-btn")
+                        yield Button("I'm OK", variant="success", id="crisis-ok-btn")
+                        yield Button("Need Help", variant="warning", id="crisis-help-btn")
+                        yield Button("Shelter Feed", id="crisis-feed-btn")
+                    with Horizontal(id="crisis-req-row"):
+                        yield Button("Water", id="crisis-req-water")
+                        yield Button("Food", id="crisis-req-food")
+                        yield Button("Shelter", id="crisis-req-shelter")
+                        yield Button("Medicine", id="crisis-req-medicine")
+                    with Horizontal(id="crisis-loc-row"):
+                        yield Input(placeholder="Location (optional)", id="crisis-location")
+                        yield Button("Power: Battery saver", id="crisis-power-btn")
+                with Horizontal(id="message-input-bar"):
+                    yield Input(
+                        placeholder="Type a message...",
+                        id="message-input",
+                        max_length=MAX_MESSAGE_LENGTH,
+                    )
+                    yield Button("Send", variant="primary", id="send-btn")
         yield Footer()
 
     def on_mount(self) -> None:
@@ -1042,6 +1134,7 @@ class MainScreen(Screen):
         self._rendered_contact_id = None
         self._draft_timer = None
         self.query_one("#load-older-btn", Button).disabled = True
+        self.app._set_disaster_ui(self.app.disaster_mode)
         self.set_interval(60, self.app.expire_messages)
         self.app.post_message(self.RefreshRequest())
 
@@ -1139,6 +1232,99 @@ class MainScreen(Screen):
     class StartAdvertise(TMessage):
         pass
 
+    class DisasterToggle(TMessage):
+        pass
+
+    @on(Button.Pressed, "#disaster-btn")
+    def handle_disaster_btn(self) -> None:
+        self.app.post_message(self.DisasterToggle())
+
+    @on(Button.Pressed, "#crisis-sos-btn")
+    async def handle_crisis_sos(self) -> None:
+        await self._send_crisis("sos", "SOS — need help")
+
+    @on(Button.Pressed, "#crisis-ok-btn")
+    async def handle_crisis_ok(self) -> None:
+        await self._send_crisis("status", "I'm OK")
+
+    @on(Button.Pressed, "#crisis-help-btn")
+    async def handle_crisis_help(self) -> None:
+        await self._send_crisis("request", "Need help", need="help")
+
+    @on(Button.Pressed, "#crisis-req-water")
+    async def handle_crisis_req_water(self) -> None:
+        await self._send_crisis("request", "Need water", need="water")
+
+    @on(Button.Pressed, "#crisis-req-food")
+    async def handle_crisis_req_food(self) -> None:
+        await self._send_crisis("request", "Need food", need="food")
+
+    @on(Button.Pressed, "#crisis-req-shelter")
+    async def handle_crisis_req_shelter(self) -> None:
+        await self._send_crisis("request", "Need shelter", need="shelter")
+
+    @on(Button.Pressed, "#crisis-req-medicine")
+    async def handle_crisis_req_medicine(self) -> None:
+        await self._send_crisis("request", "Need medicine", need="medicine")
+
+    @on(Button.Pressed, "#crisis-feed-btn")
+    def handle_crisis_feed(self) -> None:
+        self.app.push_screen(ShelterFeedScreen(self.app._shelter_feed_entries()))
+
+    @on(Button.Pressed, "#crisis-power-btn")
+    def handle_crisis_power(self) -> None:
+        self.app._disaster_fast_scan = not self.app._disaster_fast_scan
+        self.query_one("#crisis-power-btn", Button).label = (
+            "Power: Fast scan" if self.app._disaster_fast_scan else "Power: Battery saver"
+        )
+
+    async def _send_crisis(self, kind: str, text: str, need: str = "") -> None:
+        """Broadcast a signed shelter/disaster message to the open channel.
+
+        Queued for relay like any other packet, so it still delivers when
+        no peer is currently in range; sent immediately when connected.
+        """
+        app = self.app
+        try:
+            location = self.query_one("#crisis-location", Input).value.strip()
+        except NoMatches:
+            location = ""
+        now = time.time()
+        payload = {
+            "v": 1,
+            "kind": kind,
+            "text": text,
+            "need": need,
+            "qty": "",
+            "location": location,
+            "expires": now + 86400,
+            "ts": now,
+            "sender": app.key_manager.identity_hex,
+        }
+        blob = app.key_manager.sign_broadcast(
+            json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        )
+        envelope = RelayEnvelope.create(
+            kind, payload["sender"], SHELTER_CHANNEL_ID, blob
+        )
+        app.db_manager.remember_relay(envelope.packet_id)
+        app.db_manager.queue_relay(
+            envelope.packet_id,
+            envelope.encode(),
+            app._connected_peer_public_key(),
+            priority_for(kind),
+        )
+        app.db_manager.save_shelter_message(
+            envelope.packet_id, payload["sender"], kind, payload
+        )
+        if app.transport and app.transport.is_connected():
+            for chunk in app._chunk_message(MessageType.RELAY_MESSAGE, envelope.encode()):
+                await app.transport.send(chunk.to_bytes())
+        else:
+            self.notify(
+                "Saved — will send when a device is in range.", severity="information"
+            )
+
     class RetryPending(TMessage):
         def __init__(self, contact_id: str) -> None:
             super().__init__()
@@ -1224,6 +1410,9 @@ class MainScreen(Screen):
                 status = " [nearby]"
             elif relay_counts and relay_counts.get(c.verify_key):
                 status = f" [relay: {relay_counts[c.verify_key]}]"
+            location = self.app.db_manager.get_setting(f"loc:{c.id}")
+            if location:
+                status += f" @{location}"
             name_text = f"{c.name or c.short_id}{unread}{status}"
             preview = conv.last_message_preview
 
@@ -1643,6 +1832,12 @@ class PhantomApp(App):
         self._sending_message_ids: set[str] = set()
         self._connected_contact_id: str | None = None
         self._relay_dest_cache: dict[str, str] = {}
+        self.disaster_mode = False
+        self._disaster_desired: bool | None = None
+        self._disaster_task: asyncio.Task | None = None
+        self._disaster_auto_advertised = False
+        self._disaster_fast_scan = False
+        self._disaster_connecting_until = 0.0
 
     def on_unmount(self) -> None:
         if self.transport:
@@ -1829,6 +2024,129 @@ class PhantomApp(App):
         # Start BLE transport if available
         if self.transport:
             self._start_transport()
+
+        # Resume Disaster Mode if it was on (login toggle or stored setting)
+        try:
+            stored = self.db_manager.get_setting("disaster_mode") == "1"
+        except RuntimeError:
+            stored = False
+        effective = self._disaster_desired if self._disaster_desired is not None else stored
+        if effective and not self.disaster_mode:
+            self.set_disaster_mode(True)
+
+    # ------------------------------------------------------------------
+    # Disaster Mode
+    # ------------------------------------------------------------------
+
+    def toggle_disaster_preference(self) -> bool:
+        """Login-screen DISASTER MODE button: record preference pre-unlock."""
+        current = self._disaster_desired if self._disaster_desired is not None else self.disaster_mode
+        self._disaster_desired = not current
+        self._set_disaster_ui(self._disaster_desired)
+        return self._disaster_desired
+
+    def set_disaster_mode(self, on: bool) -> None:
+        self.disaster_mode = on
+        self._disaster_desired = on
+        self.db_manager.set_disaster_profile(on)
+        try:
+            self.db_manager.set_setting("disaster_mode", "1" if on else "0")
+        except RuntimeError:
+            pass  # database not open yet (login screen); applied at unlock
+        self._set_disaster_ui(on)
+        if on:
+            if self._disaster_task is None or self._disaster_task.done():
+                self._disaster_task = asyncio.create_task(self._disaster_loop())
+        else:
+            if self._disaster_task is not None:
+                self._disaster_task.cancel()
+                self._disaster_task = None
+            if self._disaster_auto_advertised:
+                asyncio.create_task(self._stop_advertising())
+        logger.info("Disaster Mode %s", "enabled" if on else "disabled")
+
+    def _set_disaster_ui(self, on: bool) -> None:
+        for screen in self.screen_stack:
+            try:
+                if isinstance(screen, LoginScreen):
+                    btn = screen.query_one("#disaster-login-btn", Button)
+                    btn.label = "DISASTER MODE: ON" if on else "DISASTER MODE"
+                elif isinstance(screen, MainScreen):
+                    btn = screen.query_one("#disaster-btn", Button)
+                    btn.label = "EXIT DISASTER MODE" if on else "DISASTER MODE"
+                    panel = screen.query_one("#crisis-panel", Vertical)
+                    panel.styles.display = "block" if on else "none"
+            except NoMatches:
+                pass
+
+    async def _stop_advertising(self) -> None:
+        self._disaster_auto_advertised = False
+        transport = self.transport
+        if isinstance(transport, BLEPeripheral) and transport.is_advertising():
+            await transport.stop()
+            if self.transport is transport:
+                self.transport = None
+            main = self._main_screen()
+            if main is not None:
+                try:
+                    btn = main.query_one("#advertise-btn", Button)
+                    btn.label = "Advertise"
+                    btn.variant = "default"
+                except NoMatches:
+                    pass
+
+    async def _disaster_loop(self) -> None:
+        """Alternate advertising windows with scan/connect windows.
+
+        A device must sometimes listen (advertise) and sometimes initiate
+        (scan+connect); time-slicing roles avoids needing a manual choice.
+        Connected time idles the loop; disconnect starts a fresh cycle.
+        """
+        mode = "advertise"
+        role_until = 0.0
+        was_connected = False
+        while self.disaster_mode:
+            connected = bool(self.transport and self.transport.is_connected())
+            if connected:
+                was_connected = True
+                await asyncio.sleep(1.0)
+                continue
+            now = time.time()
+            if was_connected:
+                was_connected = False
+                mode = "advertise"
+                role_until = 0.0
+            if mode == "advertise":
+                if not (
+                    isinstance(self.transport, BLEPeripheral)
+                    and self.transport.is_advertising()
+                ):
+                    self._begin_advertising()
+                    self._disaster_auto_advertised = True
+                    role_until = now + 20
+                elif now >= role_until:
+                    await self._stop_advertising()
+                    mode = "scan"
+                    role_until = now + 10
+                # Always yield: the start worker needs loop time to flip
+                # is_advertising(), otherwise this branch busy-spins.
+                await asyncio.sleep(0.5)
+            else:  # scan window
+                if now < self._disaster_connecting_until:
+                    await asyncio.sleep(0.5)
+                elif now >= role_until:
+                    mode = "advertise"
+                    role_until = 0.0
+                else:
+                    try:
+                        devices = await BLECentral().scan(timeout=2.0)
+                    except Exception as exc:
+                        logger.warning("Disaster scan failed: %s", exc)
+                        devices = []
+                    if devices:
+                        self._disaster_connecting_until = now + 20
+                        self._connect_to_peer(devices[0]["address"])
+                    await asyncio.sleep(0.5 if self._disaster_fast_scan else 3.0)
 
     # ------------------------------------------------------------------
     # Main Screen Handlers
@@ -2239,6 +2557,21 @@ class PhantomApp(App):
             return
         envelope = RelayEnvelope.decode(payload)
         is_new = self.db_manager.remember_relay(envelope.packet_id)
+        if envelope.kind in ("sos", "status", "request"):
+            # Shelter broadcast: deliver locally (if valid), then queue a
+            # forward copy for the next peer regardless of destination.
+            if is_new and not self._handle_shelter_packet(envelope):
+                self.db_manager.forget_relay(envelope.packet_id)
+                return
+            if envelope.hops_left > 0:
+                envelope.hops_left -= 1
+                self.db_manager.queue_relay(
+                    envelope.packet_id,
+                    envelope.encode(),
+                    self._connected_peer_public_key(),
+                    priority_for(envelope.kind),
+                )
+            return
         if envelope.destination == self.key_manager.identity_hex:
             if envelope.kind == "message":
                 delivery_id = bytes.fromhex(envelope.packet_id)
@@ -2273,6 +2606,53 @@ class PhantomApp(App):
         )
         self.notify("Encrypted message saved for relay to a later contact.", severity="information")
 
+    def _handle_shelter_packet(self, envelope: RelayEnvelope) -> bool:
+        """Verify and store a shelter broadcast; update sender's last location."""
+        try:
+            payload = KeyManager.verify_broadcast(envelope.payload)
+        except Exception:
+            logger.warning("Ignoring shelter packet with invalid signature.")
+            return False
+        if payload.get("sender") != envelope.source or payload.get("kind") != envelope.kind:
+            logger.warning("Ignoring shelter packet with mismatched sender/kind.")
+            return False
+        self.db_manager.save_shelter_message(
+            envelope.packet_id, envelope.source, envelope.kind, payload
+        )
+        contact = next(
+            (c for c in self.db_manager.get_all_contacts() if c.verify_key == envelope.source),
+            None,
+        )
+        display = contact.name or contact.short_id if contact else envelope.source[:8]
+        location = str(payload.get("location", "")).strip()
+        if contact and location:
+            self.db_manager.set_setting(f"loc:{contact.id}", location)
+            contact.last_seen = time.time()
+            self.db_manager.save_contact(contact)
+            self.call_later(self._refresh_ui)
+        if envelope.kind == "sos":
+            suffix = f" — {location}" if location else ""
+            self.notify(f"SOS received from {display}{suffix}", severity="error", timeout=15)
+        return True
+
+    def _shelter_feed_entries(self) -> list[str]:
+        contacts = {c.verify_key: c for c in self.db_manager.get_all_contacts()}
+        entries = []
+        for item in self.db_manager.get_shelter_messages(100):
+            payload = item["payload"]
+            sender = item["sender"]
+            contact = contacts.get(sender)
+            name = (contact.name or contact.short_id) if contact else sender[:8]
+            text = str(payload.get("text", ""))
+            location = str(payload.get("location", "")).strip()
+            stamp = time.strftime("%H:%M", time.localtime(item["received_at"]))
+            line = f"[{item['kind'].upper()}] {name}: {text}"
+            if location:
+                line += f" @ {location}"
+            line += f" ({stamp})"
+            entries.append(line)
+        return entries
+
     async def _handle_key_exchange(self, payload: bytes) -> None:
         """Handle an incoming key exchange bundle."""
         try:
@@ -2289,6 +2669,12 @@ class PhantomApp(App):
                     self.notify("This contact's identity key changed. Verify it before continuing.", severity="error")
                     return
                 await self._accept_peer_bundle(bundle, existing)
+            elif self.disaster_mode:
+                # Disaster Mode: trust-on-first-use so shelter relaying works
+                # with strangers; fingerprint verification still applies in
+                # normal mode, and private-chat crypto is unchanged.
+                logger.info("Disaster Mode: auto-trusting new contact (TOFU).")
+                await self._accept_peer_bundle(bundle)
             else:
                 fingerprint = KeyManager.bundle_fingerprint(self.key_manager.get_public_bundle(), bundle)
                 self.push_screen(VerifyPeerScreen(bundle, fingerprint))
@@ -2467,6 +2853,10 @@ class PhantomApp(App):
     # BLE Transport Management
     # ------------------------------------------------------------------
 
+    @on(MainScreen.DisasterToggle)
+    def handle_disaster_toggle(self, message: MainScreen.DisasterToggle) -> None:
+        self.set_disaster_mode(not self.disaster_mode)
+
     @on(MainScreen.StartAdvertise)
     def handle_start_advertise(self, message: MainScreen.StartAdvertise) -> None:
         """Handle the Advertise button — start BLE peripheral."""
@@ -2477,18 +2867,31 @@ class PhantomApp(App):
             ))
             return
 
+        self._begin_advertising()
+        self.push_screen(AdvertiseStatusScreen())
+
+    def _main_screen(self) -> "MainScreen | None":
+        return next(
+            (s for s in reversed(self.screen_stack) if isinstance(s, MainScreen)),
+            None,
+        )
+
+    def _begin_advertising(self) -> None:
+        """Create the BLE peripheral and start advertising (no popup)."""
         self.transport = BLEPeripheral()
         self._start_transport()
-        self.push_screen(AdvertiseStatusScreen())
         logger.info("Starting BLE advertising...")
-
-        # Update button label
-        try:
-            btn = self.query_one("#advertise-btn", Button)
-            btn.label = "Advertising..."
-            btn.variant = "success"
-        except NoMatches:
-            pass
+        # Query within MainScreen, not the App: App.query_one formats a repr
+        # of the whole app graph on NoMatches, which is pathologically slow
+        # when called from the disaster loop before MainScreen has mounted.
+        main = self._main_screen()
+        if main is not None:
+            try:
+                btn = main.query_one("#advertise-btn", Button)
+                btn.label = "Advertising..."
+                btn.variant = "success"
+            except NoMatches:
+                pass
 
     @work(thread=False)
     async def _start_transport(self) -> None:
@@ -2517,12 +2920,14 @@ class PhantomApp(App):
                 if not self._update_advertise_popup(failure):
                     self.notify(failure, severity="error", timeout=10)
                 # Reset button
-                try:
-                    btn = self.query_one("#advertise-btn", Button)
-                    btn.label = "Advertise"
-                    btn.variant = "default"
-                except NoMatches:
-                    pass
+                main = self._main_screen()
+                if main is not None:
+                    try:
+                        btn = main.query_one("#advertise-btn", Button)
+                        btn.label = "Advertise"
+                        btn.variant = "default"
+                    except NoMatches:
+                        pass
 
     async def _on_peer_connected(self) -> None:
         with _active_app_context(self):
