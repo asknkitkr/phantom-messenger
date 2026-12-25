@@ -18,11 +18,13 @@ import json
 import logging
 import os
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Optional
 import pyperclip
 
 from textual import on, work
+from textual._context import active_app
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, Horizontal, Vertical, ScrollableContainer, VerticalScroll
@@ -1117,10 +1119,13 @@ class MainScreen(Screen):
         if self._draft_timer:
             self._draft_timer.stop()
         if self.selected_contact:
-            self.app.db_manager.save_draft(
-                self.selected_contact,
-                self.query_one("#message-input", Input).value,
-            )
+            # At app shutdown the input may already be pruned from the DOM;
+            # the debounced save on Input.Changed has usually persisted it.
+            try:
+                draft = self.query_one("#message-input", Input).value
+            except NoMatches:
+                return
+            self.app.db_manager.save_draft(self.selected_contact, draft)
 
     class RefreshRequest(TMessage):
         """Request the app to refresh the contact list."""
@@ -1610,6 +1615,26 @@ class ManualAddScreen(Screen):
 # Main Application
 # ======================================================================
 
+
+@contextmanager
+def _active_app_context(app: "PhantomApp"):
+    """Set Textual's active_app ContextVar if the caller lacks it.
+
+    BLE callbacks run in tasks created from Bluetooth delegate threads,
+    outside Textual's message pumps, so active_app is unset there. Screens
+    pushed from such tasks inherit the empty context and their timers later
+    crash with LookupError on active_app.get().
+    """
+    try:
+        active_app.get()
+    except LookupError:
+        token = active_app.set(app)
+        try:
+            yield
+        finally:
+            active_app.reset(token)
+    else:
+        yield
 
 
 class PhantomApp(App):
@@ -2180,15 +2205,16 @@ class PhantomApp(App):
 
     async def _on_data_received(self, data: bytes) -> None:
         """Handle raw data received from BLE transport."""
-        try:
-            chunk = Chunk.from_bytes(data)
-            result = self._assembler.feed(chunk)
-            if result is not None:
-                msg_type, payload = result
-                logger.debug(f"Message assembled: type={msg_type}, {len(payload)}b")
-                await self._handle_complete_message(msg_type, payload)
-        except Exception as exc:
-            logger.error("Error processing incoming data: %s", exc, exc_info=True)
+        with _active_app_context(self):
+            try:
+                chunk = Chunk.from_bytes(data)
+                result = self._assembler.feed(chunk)
+                if result is not None:
+                    msg_type, payload = result
+                    logger.debug(f"Message assembled: type={msg_type}, {len(payload)}b")
+                    await self._handle_complete_message(msg_type, payload)
+            except Exception as exc:
+                logger.error("Error processing incoming data: %s", exc, exc_info=True)
 
     async def _handle_complete_message(
         self, msg_type: MessageType, payload: bytes
@@ -2515,9 +2541,10 @@ class PhantomApp(App):
                     pass
 
     async def _on_peer_connected(self) -> None:
-        logger.info("Peer connected via BLE!")
-        self._set_connection_status("Connected to a nearby device.")
-        self._update_advertise_popup("Connected to a nearby device.")
+        with _active_app_context(self):
+            logger.info("Peer connected via BLE!")
+            self._set_connection_status("Connected to a nearby device.")
+            self._update_advertise_popup("Connected to a nearby device.")
 
     def _update_advertise_popup(self, text: str) -> bool:
         """Update the advertise popup if it's open; return whether it was."""
@@ -2534,15 +2561,16 @@ class PhantomApp(App):
         return False
 
     async def _on_peer_disconnected(self) -> None:
-        logger.warning("Peer disconnected.")
-        self._connected_contact_id = None
-        self._pending_deliveries.clear()
-        if isinstance(self.transport, BLEPeripheral) and self.transport.is_advertising():
-            status = "Advertising and waiting for a device."
-        else:
-            status = "Disconnected. Pending messages will send when reconnected."
-        self._set_connection_status(status)
-        self._refresh_ui()
+        with _active_app_context(self):
+            logger.warning("Peer disconnected.")
+            self._connected_contact_id = None
+            self._pending_deliveries.clear()
+            if isinstance(self.transport, BLEPeripheral) and self.transport.is_advertising():
+                status = "Advertising and waiting for a device."
+            else:
+                status = "Disconnected. Pending messages will send when reconnected."
+            self._set_connection_status(status)
+            self._refresh_ui()
 
     # ------------------------------------------------------------------
     # Helpers
