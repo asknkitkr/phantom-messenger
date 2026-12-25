@@ -17,6 +17,7 @@ dependencies = [
     "PyNaCl>=1.6.2",
     "sqlcipher3>=0.7.0",
     "textual>=8.2.8",
+    "pyperclip>=1.11.0",
 ]
 
 [project.optional-dependencies]

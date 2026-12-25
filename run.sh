@@ -149,7 +149,7 @@ install_system_deps() {
             ;;
         *)
             warn "No supported package manager found."
-            warn "Please manually install: Python 3.11+, libsodium, sqlcipher"
+            warn "Please manually install: Python 3.14+, libsodium, sqlcipher"
             ;;
     esac
 }
@@ -160,7 +160,7 @@ find_python() {
     local candidates=(
         /opt/homebrew/bin/python3
         /usr/local/bin/python3
-        python3.13 python3.12 python3.11 python3 python
+        python3.13 python3.12 python3.14 python3 python
     )
     for cmd in "${candidates[@]}"; do
         if command -v "$cmd" &>/dev/null; then
@@ -184,16 +184,16 @@ find_python() {
 }
 
 check_python() {
-    info "Checking for Python 3.11+ …"
+    info "Checking for Python 3.14+ …"
     if find_python; then
         ok "Found: $($PYTHON --version) → $(command -v "$PYTHON")"
     else
-        warn "Python 3.11+ not found. Attempting to install via system package manager …"
+        warn "Python 3.14+ not found. Attempting to install via system package manager …"
         install_system_deps
         if find_python; then
             ok "Found after install: $($PYTHON --version)"
         else
-            fail "Python 3.11+ is required but could not be found or installed.\n    Please install Python 3.11+ manually: https://www.python.org/downloads/"
+            fail "Python 3.14+ is required but could not be found or installed.\n    Please install Python 3.14+ manually: https://www.python.org/downloads/"
         fi
     fi
 }
@@ -227,7 +227,7 @@ VENV_DIR="$SCRIPT_DIR/.venv"
 RECREATE_VENV=false
 
 if [ -d "$VENV_DIR" ] && [ -f "$VENV_DIR/bin/activate" ]; then
-    # Check if the existing venv uses Python 3.11+
+    # Check if the existing venv uses Python 3.14+
     if [ -f "$VENV_DIR/bin/python3" ]; then
         VENV_PY_VER="$("$VENV_DIR/bin/python3" --version 2>&1 | grep -oE '[0-9]+\.[0-9]+')"
         VENV_MAJOR="$(echo "$VENV_PY_VER" | cut -d. -f1)"
@@ -235,7 +235,7 @@ if [ -d "$VENV_DIR" ] && [ -f "$VENV_DIR/bin/activate" ]; then
         if [ "$VENV_MAJOR" -ge 3 ] && [ "$VENV_MINOR" -ge 11 ]; then
             info "Virtual environment already exists at ${BOLD}.venv/${NC} (Python $VENV_PY_VER)"
         else
-            warn "Existing .venv uses Python $VENV_PY_VER (need 3.11+). Recreating …"
+            warn "Existing .venv uses Python $VENV_PY_VER (need 3.14+). Recreating …"
             RECREATE_VENV=true
         fi
     else

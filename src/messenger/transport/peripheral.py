@@ -23,7 +23,6 @@ from messenger.config import (
     BLE_SERVICE_UUID,
     BLE_TX_CHAR_UUID,
     BLE_RX_CHAR_UUID,
-    HEADER_SIZE,
     MAX_CHUNK_PAYLOAD,
 )
 
@@ -70,6 +69,9 @@ class BaseTransport(ABC):
     @property
     def max_chunk_payload(self) -> int:
         """Maximum protocol payload that fits in one BLE write/notification."""
+        # shortcut: bless/Bleak don't reliably report the negotiated MTU
+        # (Bleak always returns 23 on Linux), so use the protocol cap and
+        # assume the usual >=123-byte negotiated MTU. Upgrade: use backend MTU.
         return MAX_CHUNK_PAYLOAD
 
 
@@ -85,7 +87,7 @@ class BLEPeripheral(BaseTransport):
         self._server = None
         self._connected = False
         self._advertising = False
-        self._subscribers: set[str] = set()
+        self._watcher_task: asyncio.Task | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
 
     async def start(self) -> None:
@@ -122,8 +124,6 @@ class BLEPeripheral(BaseTransport):
             tx_flags,
             None,
             tx_perms,
-            on_subscribe=self._on_subscribe,
-            on_unsubscribe=self._on_unsubscribe,
         )
 
         # RX characteristic — write (client pushes data to server)
@@ -139,16 +139,19 @@ class BLEPeripheral(BaseTransport):
         await self._server.start()
         self._advertising = True
         logger.info("BLE peripheral started — advertising as '%s'", BLE_DEVICE_NAME)
+        self._watcher_task = asyncio.create_task(self._connection_watcher())
 
     async def stop(self) -> None:
         """Stop advertising and disconnect."""
         was_connected = self._connected
+        if self._watcher_task:
+            self._watcher_task.cancel()
+            self._watcher_task = None
         if self._server:
             await self._server.stop()
             self._server = None
         self._connected = False
         self._advertising = False
-        self._subscribers.clear()
         logger.info("BLE peripheral stopped.")
 
         if was_connected and self._on_disconnect:
@@ -160,8 +163,15 @@ class BLEPeripheral(BaseTransport):
             raise RuntimeError("No central is connected to the peripheral.")
 
         self._server.get_characteristic(BLE_TX_CHAR_UUID).value = data
-        result = self._server.update_value(BLE_SERVICE_UUID, BLE_TX_CHAR_UUID)
-        logger.info(f"Peripheral TX notification sent ({len(data)}b), result={result}")
+        # update_value returns False while the notify queue is full; retrying
+        # avoids silently dropping a chunk (which would stall reassembly forever).
+        for _ in range(5):
+            if self._server.update_value(BLE_SERVICE_UUID, BLE_TX_CHAR_UUID):
+                break
+            await asyncio.sleep(0.2)
+        else:
+            raise RuntimeError("BLE notify queue stayed full; chunk not sent.")
+        logger.info(f"Peripheral TX notification sent ({len(data)}b)")
         # macOS CoreBluetooth silently drops notifications if sent too fast.
         # A delay ensures the BLE queue flushes between chunks.
         await asyncio.sleep(0.2)
@@ -172,36 +182,20 @@ class BLEPeripheral(BaseTransport):
     def is_advertising(self) -> bool:
         return self._advertising
 
-    @property
-    def max_chunk_payload(self) -> int:
-        mtu = getattr(self._server, "mtu", None)
-        return min(MAX_CHUNK_PAYLOAD, max(1, (mtu or 23) - 3 - HEADER_SIZE))
-
-    def _on_subscribe(self, characteristic, session) -> None:
-        if self._loop and self._loop.is_running():
-            self._loop.call_soon_threadsafe(
-                self._set_subscriber, session.central_id, True
-            )
-
-    def _on_unsubscribe(self, characteristic, session) -> None:
-        if self._loop and self._loop.is_running():
-            self._loop.call_soon_threadsafe(
-                self._set_subscriber, session.central_id, False
-            )
-
-    def _set_subscriber(self, central_id: str, subscribed: bool) -> None:
-        was_connected = self._connected
-        if subscribed:
-            self._subscribers.add(central_id)
-        else:
-            self._subscribers.discard(central_id)
-        self._connected = bool(self._subscribers)
-
-        callback = self._on_connect if self._connected and not was_connected else None
-        if was_connected and not self._connected:
-            callback = self._on_disconnect
-        if callback:
-            asyncio.create_task(callback())
+    async def _connection_watcher(self) -> None:
+        # bless 0.3.0 has no subscribe callbacks; poll its is_connected()
+        # (True when a central has subscribed to TX) for connect transitions.
+        while self._server is not None:
+            try:
+                connected = await self._server.is_connected()
+            except Exception:
+                connected = self._connected
+            if connected != self._connected:
+                self._connected = connected
+                callback = self._on_connect if connected else self._on_disconnect
+                if callback:
+                    asyncio.create_task(callback())
+            await asyncio.sleep(0.25)
 
     def _on_read(self, characteristic, request=None, **kwargs) -> bytearray:
         """Handle read request on TX characteristic."""
@@ -338,11 +332,6 @@ class BLECentral(BaseTransport):
 
     def is_connected(self) -> bool:
         return self._connected
-
-    @property
-    def max_chunk_payload(self) -> int:
-        mtu = getattr(self._client, "mtu_size", 23)
-        return min(MAX_CHUNK_PAYLOAD, max(1, mtu - 3 - HEADER_SIZE))
 
     def _handle_notification(self, sender, data: bytearray) -> None:
         """Handle incoming TX notification from the peripheral."""
