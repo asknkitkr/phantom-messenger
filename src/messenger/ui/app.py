@@ -862,6 +862,31 @@ class RelayDashboardScreen(Screen):
         self.dismiss()
 
 
+class AdvertiseStatusScreen(Screen):
+    """Popup showing whether this device is advertising over BLE."""
+
+    BINDINGS = [Binding("escape", "dismiss", "Close")]
+
+    def __init__(self, message: str = "Starting advertising…") -> None:
+        super().__init__()
+        self.initial_message = message
+
+    def compose(self) -> ComposeResult:
+        yield VerticalScroll(
+            Container(
+                Static("ADVERTISE", id="scan-title"),
+                Static(self.initial_message, id="advertise-status-text", markup=False),
+                Button("Close", variant="primary", id="close-advertise-btn"),
+                id="scan-container",
+            ),
+            id="login-scroll",
+        )
+
+    @on(Button.Pressed, "#close-advertise-btn")
+    def close_advertise(self) -> None:
+        self.dismiss()
+
+
 class LanguageScreen(Screen):
     """Select the primary terminal interface language."""
 
@@ -2436,11 +2461,15 @@ class PhantomApp(App):
     def handle_start_advertise(self, message: MainScreen.StartAdvertise) -> None:
         """Handle the Advertise button — start BLE peripheral."""
         if self.transport and isinstance(self.transport, BLEPeripheral) and self.transport.is_advertising():
-            logger.warning("Already advertising!")
+            self.push_screen(AdvertiseStatusScreen(
+                "Already advertising and waiting for another device to connect.\n"
+                "On the other laptop, open Scan and select this device (Phantom)."
+            ))
             return
 
         self.transport = BLEPeripheral()
         self._start_transport()
+        self.push_screen(AdvertiseStatusScreen())
         logger.info("Starting BLE advertising...")
 
         # Update button label
@@ -2464,9 +2493,19 @@ class PhantomApp(App):
                 await self.transport.start()
                 if isinstance(self.transport, BLEPeripheral) and self.transport.is_advertising():
                     self._set_connection_status("Advertising and waiting for a device.")
+                    self._update_advertise_popup(
+                        "Advertising now and waiting for another device.\n"
+                        "On the other laptop, open Scan and select this device (Phantom)."
+                    )
             except Exception as exc:
                 logger.error("Failed to start BLE transport: %s", exc)
                 logger.error(f"Advertising failed: {exc}")
+                failure = (
+                    f"Advertising failed: {exc}\n"
+                    "Check Bluetooth is on and this app has Bluetooth permission, then try again."
+                )
+                if not self._update_advertise_popup(failure):
+                    self.notify(failure, severity="error", timeout=10)
                 # Reset button
                 try:
                     btn = self.query_one("#advertise-btn", Button)
@@ -2478,6 +2517,21 @@ class PhantomApp(App):
     async def _on_peer_connected(self) -> None:
         logger.info("Peer connected via BLE!")
         self._set_connection_status("Connected to a nearby device.")
+        self._update_advertise_popup("Connected to a nearby device.")
+
+    def _update_advertise_popup(self, text: str) -> bool:
+        """Update the advertise popup if it's open; return whether it was."""
+        for screen in self.screen_stack:
+            if isinstance(screen, AdvertiseStatusScreen):
+                # Set before mount too: the worker can finish before the
+                # popup is composed, and compose() reads initial_message.
+                screen.initial_message = text
+                try:
+                    screen.query_one("#advertise-status-text", Static).update(text)
+                except NoMatches:
+                    pass
+                return True
+        return False
 
     async def _on_peer_disconnected(self) -> None:
         logger.warning("Peer disconnected.")
