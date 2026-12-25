@@ -2,7 +2,7 @@
 
 Private messages over Bluetooth LE. No internet connection required.
 
-Current release: **2.0.0**
+Current release: **2.1.0**
 
 Phantom Messenger lets nearby devices exchange encrypted text messages over Bluetooth Low Energy (BLE). It works without an internet or cellular connection.
 
@@ -105,7 +105,7 @@ chmod +x run.sh
 
 This will automatically:
 1. Detect your OS (macOS or Linux)
-2. Install system dependencies (Python 3.11+, libsodium, SQLCipher)
+2. Install system dependencies (Python 3.14+, libsodium, SQLCipher)
 3. Create a virtual environment and install the project
 4. Launch the app
 
@@ -124,7 +124,7 @@ should run natively on Windows for reliable Bluetooth access.
 
 #### Prerequisites
 
-- Python 3.11 or higher
+- Python 3.14 or higher
 - A Bluetooth adapter (built-in or USB)
 - For encrypted database: SQLCipher library (`brew install sqlcipher` on macOS)
 
@@ -138,7 +138,7 @@ pip install -e ".[dev]"
 
 ### Windows PowerShell
 
-Install Git and Python 3.11 or newer, then run:
+Install Git and Python 3.14 or newer, then run:
 
 ```powershell
 git clone https://github.com/YOUR_USERNAME/phantom-messenger.git
