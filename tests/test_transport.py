@@ -88,3 +88,16 @@ async def test_connection_watcher_fires_connect_and_disconnect():
         assert not peripheral.is_connected()
     finally:
         watcher.cancel()
+
+
+def test_frames_fit_minimum_negotiated_mtu():
+    # Frames larger than the negotiated MTU get truncated on notify,
+    # so the cap must stay within the usual 185-byte MTU.
+    from messenger.config import HEADER_SIZE
+    from messenger.transport.protocol import MessageType, chunk_message
+
+    assert MAX_CHUNK_PAYLOAD + HEADER_SIZE <= 185
+    # A typical relayed message is ~6.3 KB on the wire (PQ signatures);
+    # it should need at most ~40 chunks at the current cap.
+    chunks = chunk_message(MessageType.RELAY_MESSAGE, b"x" * 6318)
+    assert len(chunks) <= 40

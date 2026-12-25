@@ -71,7 +71,7 @@ class BaseTransport(ABC):
         """Maximum protocol payload that fits in one BLE write/notification."""
         # shortcut: bless/Bleak don't reliably report the negotiated MTU
         # (Bleak always returns 23 on Linux), so use the protocol cap and
-        # assume the usual >=123-byte negotiated MTU. Upgrade: use backend MTU.
+        # assume the usual >=185-byte negotiated MTU. Upgrade: use backend MTU.
         return MAX_CHUNK_PAYLOAD
 
 
@@ -165,6 +165,8 @@ class BLEPeripheral(BaseTransport):
         self._server.get_characteristic(BLE_TX_CHAR_UUID).value = data
         # update_value returns False while the notify queue is full; retrying
         # avoids silently dropping a chunk (which would stall reassembly forever).
+        # No fixed sleep after success: the False result is the flow control,
+        # and the ATT layer paces queued notifications per connection event.
         for _ in range(5):
             if self._server.update_value(BLE_SERVICE_UUID, BLE_TX_CHAR_UUID):
                 break
@@ -172,9 +174,6 @@ class BLEPeripheral(BaseTransport):
         else:
             raise RuntimeError("BLE notify queue stayed full; chunk not sent.")
         logger.info(f"Peripheral TX notification sent ({len(data)}b)")
-        # macOS CoreBluetooth silently drops notifications if sent too fast.
-        # A delay ensures the BLE queue flushes between chunks.
-        await asyncio.sleep(0.2)
 
     def is_connected(self) -> bool:
         return self._connected

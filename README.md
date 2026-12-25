@@ -291,7 +291,7 @@ All configuration is in [`src/messenger/config.py`](src/messenger/config.py):
 
 | Constant | Value | Description |
 |----------|-------|-------------|
-| `BLE_MAX_PACKET_SIZE` | 120 | Maximum protocol frame size before negotiated MTU limits |
+| `BLE_MAX_PACKET_SIZE` | 182 | Maximum protocol frame size; fits a 185-byte negotiated MTU |
 | `BLE_SCAN_TIMEOUT` | 10s | How long to scan for devices |
 | `MAX_MESSAGE_LENGTH` | 10,000 | Max characters per message |
 | Argon2id | Moderate profile | Passphrase key derivation via PyNaCl/libsodium |
