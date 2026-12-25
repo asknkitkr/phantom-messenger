@@ -1159,6 +1159,12 @@ class MainScreen(Screen):
 
         self.app.post_message(self.SendMessage(self.selected_contact, text))
         inp.value = ""
+        # Clear the saved draft now, not just the field: refresh_messages()
+        # re-fills the input from the draft, and the debounced draft save
+        # would otherwise restore the just-sent text right after sending.
+        if self._draft_timer:
+            self._draft_timer.stop()
+        self.app.db_manager.save_draft(self.selected_contact, "")
 
     @on(Input.Changed, "#message-input")
     def save_message_draft(self, event: Input.Changed) -> None:

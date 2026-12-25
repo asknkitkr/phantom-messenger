@@ -134,3 +134,38 @@ async def test_app_exit_with_draft_does_not_crash_on_unmount(tmp_path):
         # on_unmount must not raise (it previously crashed with NoMatches).
     finally:
         db_manager.close()
+
+
+async def test_send_clears_input_and_saved_draft(tmp_path):
+    # Regression: after Send, refresh_messages() re-filled the input from
+    # the still-saved draft, so the sent text reappeared in the field.
+    from messenger.storage.models import Contact
+    from textual.widgets import Input
+
+    app, db_manager = _make_app(tmp_path)
+    contact = Contact(name="Bob", public_key="b" * 64, verify_key="a" * 64)
+    db_manager.save_contact(contact)
+    try:
+        async with app.run_test() as pilot:
+            main = MainScreen()
+            app.switch_screen(main)
+            await pilot.pause()
+            main.selected_contact = contact.id
+
+            await pilot.click("#message-input")
+            await pilot.press("h", "e", "l", "l", "o")
+            await pilot.pause()
+            await asyncio.sleep(0.6)  # let the debounced draft save persist
+            await pilot.pause()
+            assert db_manager.get_draft(contact.id) == "hello"
+
+            await pilot.click("#send-btn")
+            await pilot.pause()
+            await asyncio.sleep(0.1)
+            await pilot.pause()
+
+            message_input = app.screen.query_one("#message-input", Input)
+            assert message_input.value == ""
+            assert db_manager.get_draft(contact.id) == ""
+    finally:
+        db_manager.close()
