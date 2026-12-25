@@ -371,7 +371,7 @@ class LoginScreen(Screen):
                 classes="login-btn",
                 id="create-btn",
             ),
-            Button("Create New Profile…", variant="error", id="new-profile-btn"),
+            Button("Create New Profile", variant="error", id="new-profile-btn"),
             Static(
                 "This permanently deletes the identity, contacts, and messages in this profile. "
                 "You won't be able to recover them afterward. Type DELETE to continue.",

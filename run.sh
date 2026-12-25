@@ -86,7 +86,7 @@ case "$OS" in
     MINGW*|MSYS*|CYGWIN*)
         OS="Windows"
         warn "Windows detected via Git Bash / MSYS2."
-        warn "Please install Python 3.11+, libsodium, and sqlcipher manually."
+        warn "Please install Python 3.14+, libsodium, and sqlcipher manually."
         ;;
     *)
         fail "Unsupported operating system: $OS"
